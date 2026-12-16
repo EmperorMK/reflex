@@ -34,7 +34,8 @@
     "plan": "bun run cli/index.ts plan",
     "test": "bun test",
     "webhook": "bun run github-app/src/server.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "memory": "bun run skills/reflex-memory/scripts/memory.ts"
   },
   "keywords": [
     "reflex",

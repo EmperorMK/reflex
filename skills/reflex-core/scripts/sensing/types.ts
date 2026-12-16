@@ -32,6 +32,8 @@ export interface SensingSummary extends FindingsSummary {
   /** Tested source files / source files, null when there are no source files. */
   testFileRatio: number | null;
   todoCount: number;
+  /** Findings suppressed by outcome memory (Phase 4), when applied. */
+  suppressed?: number;
 }
 
 export interface SensingResult {

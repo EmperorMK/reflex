@@ -53,4 +53,21 @@ export default defineConfig({
     // Deterministic reviewer checks always run; LLM review is opt-in.
     reviewLlm: false,
   },
+  memory: {
+    // Project outcome memory under .reflex/memory (gitignored,
+    // local only, deletable). Memory disabled means Phase 3 behavior.
+    enabled: true,
+    storePath: ".reflex/memory",
+    // Human-authored suppressions at the project root: committable,
+    // reviewable in PRs, deliberately not under gitignored .reflex/.
+    suppressionsPath: "suppressions.md",
+    // Reviewer-veto or user-declined rejections of one rule in one
+    // file before auto-suppression. Critical security findings are
+    // never auto-suppressed.
+    autoSuppressThreshold: 3,
+    // Bounded ranking adjustment from outcome history.
+    rankingInfluence: 2,
+    retentionMaxRecords: 5000,
+    suppressionReviewDays: 90,
+  },
 });

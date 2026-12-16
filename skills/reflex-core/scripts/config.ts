@@ -61,6 +61,34 @@ export interface ReflexConfig {
     /** Optional LLM review on top of deterministic reviewer checks. */
     reviewLlm: boolean;
   };
+  memory: {
+    /** Outcome learning (Phase 4). Disabled means Phase 3 behavior. */
+    enabled: boolean;
+    /**
+     * Outcome store directory. Relative paths resolve inside the
+     * target project. The store is local, inspectable, deletable.
+     */
+    storePath: string;
+    /**
+     * Human-authored suppressions file. Relative paths resolve
+     * inside the target project. Default is the project root,
+     * deliberately committable and reviewable in PRs, not under
+     * gitignored .reflex/.
+     */
+    suppressionsPath: string;
+    /**
+     * Reviewer-veto or user-declined rejections of the same rule in
+     * the same file before an auto-suppression is created. Critical
+     * security findings are never auto-suppressed.
+     */
+    autoSuppressThreshold: number;
+    /** Maximum absolute ranking adjustment from history. */
+    rankingInfluence: number;
+    /** Compaction cap on stored outcome records. */
+    retentionMaxRecords: number;
+    /** Days before an auto-suppression expires and is reviewed again. */
+    suppressionReviewDays: number;
+  };
 }
 
 export const DEFAULT_CONFIG: ReflexConfig = {
@@ -89,6 +117,15 @@ export const DEFAULT_CONFIG: ReflexConfig = {
     severityFloor: "low",
     reviewLlm: false,
   },
+  memory: {
+    enabled: true,
+    storePath: ".reflex/memory",
+    suppressionsPath: "suppressions.md",
+    autoSuppressThreshold: 3,
+    rankingInfluence: 2,
+    retentionMaxRecords: 5000,
+    suppressionReviewDays: 90,
+  },
 };
 
 export function defineConfig(config: Partial<ReflexConfig>): ReflexConfig {
@@ -102,6 +139,7 @@ export function defineConfig(config: Partial<ReflexConfig>): ReflexConfig {
       ...config.swarm,
       models: { ...DEFAULT_CONFIG.swarm.models, ...config.swarm?.models },
     },
+    memory: { ...DEFAULT_CONFIG.memory, ...config.memory },
   };
 }
 
@@ -130,6 +168,13 @@ export function applyConfigDefaults(config: ReflexConfig): void {
   process.env.REFLEX_SWARM_MAX_CHANGED_LINES ??= String(config.swarm.maxChangedLines);
   process.env.REFLEX_SWARM_SEVERITY_FLOOR ??= config.swarm.severityFloor;
   if (config.swarm.reviewLlm) process.env.REFLEX_SWARM_REVIEW_LLM ??= "1";
+  process.env.REFLEX_MEMORY_ENABLED ??= config.memory.enabled ? "1" : "0";
+  process.env.REFLEX_MEMORY_PATH ??= config.memory.storePath;
+  process.env.REFLEX_MEMORY_SUPPRESSIONS_PATH ??= config.memory.suppressionsPath;
+  process.env.REFLEX_MEMORY_AUTO_SUPPRESS_THRESHOLD ??= String(config.memory.autoSuppressThreshold);
+  process.env.REFLEX_MEMORY_RANKING_INFLUENCE ??= String(config.memory.rankingInfluence);
+  process.env.REFLEX_MEMORY_RETENTION_MAX_RECORDS ??= String(config.memory.retentionMaxRecords);
+  process.env.REFLEX_MEMORY_SUPPRESSION_REVIEW_DAYS ??= String(config.memory.suppressionReviewDays);
   process.env.HOST ??= config.webhook.host;
   process.env.PORT ??= String(config.webhook.port);
 }

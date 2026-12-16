@@ -13,6 +13,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { cloneGitHubRepo, isGitHubRef, type ClonedRepo } from "../../reflex-core/scripts/safety.ts";
 import { senseProject } from "../../reflex-core/scripts/sensing.ts";
+import { applyMemoryToResult } from "../../reflex-core/scripts/memory.ts";
 import { exitCodeForFindings, formatFindingsReport } from "../../reflex-core/scripts/findings.ts";
 
 const HELP = `
@@ -25,6 +26,8 @@ Options:
   -p, --project <dir>   Target project directory, owner/repo, or GitHub URL
   --json                Output { findings, summary, measured, unmeasured, score }
   --verbose             Show all findings with fix hints
+  --no-memory           Disable outcome memory (Phase 3 behavior)
+  --no-suppress         Show suppressed findings in the gate and score
   -h, --help            Show this help
 
 Exit codes: 0 ok, 1 critical/high security findings, 2 usage error.
@@ -41,6 +44,8 @@ function main(): void {
         project: { type: "string", short: "p" },
         json: { type: "boolean", default: false },
         verbose: { type: "boolean", default: false },
+        "no-memory": { type: "boolean", default: false },
+        "no-suppress": { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
       allowPositionals: true,
@@ -79,11 +84,25 @@ function main(): void {
       process.exitCode = 2;
       return;
     }
-    const result = senseProject(projectPath, { categories: ["security"] });
+    const result = applyMemoryToResult(
+      projectPath,
+      senseProject(projectPath, { categories: ["security"] }),
+      {
+        noSuppress: values["no-suppress"] as boolean,
+        record: cloned === null,
+        recordResolved: false,
+        config: values["no-memory"] ? { enabled: false } : undefined,
+      },
+    );
     if (values.json) {
       console.log(JSON.stringify(result, null, 2));
     } else {
       console.log(formatFindingsReport("REFLEX SECURITY SCAN", result, values.verbose as boolean));
+      if (result.memory.enabled && result.memory.suppressed > 0) {
+        console.log(
+          `  Memory: ${result.memory.suppressed} suppressed finding(s) excluded from the gate.`,
+        );
+      }
     }
     process.exitCode = exitCodeForFindings(result.findings);
   } catch (error) {

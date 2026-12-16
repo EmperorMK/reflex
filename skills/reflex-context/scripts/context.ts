@@ -4,12 +4,14 @@
  *
  * The canonical context/memory implementation lives in reflex-core;
  * this file re-exports it and adds a CLI over the real local memory
- * store (~/.reflex/memory.json). It prints only what is actually
- * recorded, never sample data.
+ * store (~/.reflex/memory.json) plus the project outcome store
+ * (.reflex/memory/, Phase 4). It prints only what is actually
+ * recorded, never sample data; empty memory prints empty.
  */
 
 import { parseArgs } from "node:util";
 import { loadMemory, type MemoryStore } from "../../reflex-core/scripts/context.ts";
+import { MemoryStore as OutcomeMemory } from "../../reflex-core/scripts/memory/store.ts";
 
 export * from "../../reflex-core/scripts/context.ts";
 
@@ -27,6 +29,7 @@ Options:
   --who-owns <file>    Show recorded incidents touching a file
   --related <file>     Show recorded items related to a file
   --graph              Export context graph from local memory
+  --project <path>     Project outcome store to include (default: cwd)
   --format <type>      Output format: text, mermaid, json (default: text)
   --help, -h           Show this help
 `;
@@ -39,6 +42,7 @@ export interface ContextArgs {
   graph: boolean;
   format: string;
   help: boolean;
+  project?: string;
 }
 
 export function parseContextArgs(argv: string[]): ContextArgs {
@@ -51,6 +55,7 @@ export function parseContextArgs(argv: string[]): ContextArgs {
       graph: { type: "boolean", default: false },
       format: { type: "string", default: "text" },
       help: { type: "boolean", short: "h", default: false },
+      project: { type: "string" },
     },
     strict: false,
     allowPositionals: true,
@@ -63,6 +68,7 @@ export function parseContextArgs(argv: string[]): ContextArgs {
     graph: values.graph as boolean,
     format: values.format as string,
     help: values.help as boolean,
+    project: values.project as string | undefined,
   };
 }
 
@@ -102,6 +108,28 @@ export function searchMemory(memory: MemoryStore, query: string): string[] {
   return hits;
 }
 
+export function searchOutcomes(project: string, query: string): string[] {
+  try {
+    const store = OutcomeMemory.open(project, { readOnly: true, ingest: false });
+    const q = query.toLowerCase();
+    return store.outcomes
+      .filter((record) =>
+        [record.rule, record.file, record.kind, record.reason ?? ""]
+          .join(" ")
+          .toLowerCase()
+          .includes(q),
+      )
+      .slice(-20)
+      .map(
+        (record) =>
+          `Outcome: ${record.kind} [${record.rule}] ${record.file}:${record.line}` +
+          (record.reasonClass ? ` (${record.reasonClass})` : ""),
+      );
+  } catch {
+    return [];
+  }
+}
+
 export function runMain(argv: string[] = process.argv.slice(2)): number {
   const args = parseContextArgs(argv);
   if (args.help) {
@@ -124,20 +152,23 @@ export function runMain(argv: string[] = process.argv.slice(2)): number {
     return 0;
   }
 
+  const project = args.project ?? process.cwd();
   const fileQuery = args.whoOwns ?? args.related;
   if (fileQuery) {
     const hits = memory.incidents.filter((i) => i.files.some((f) => f.includes(fileQuery)));
-    if (hits.length === 0) {
+    const outcomes = searchOutcomes(project, fileQuery);
+    if (hits.length === 0 && outcomes.length === 0) {
       console.log(`No recorded incidents touch ${fileQuery}. Ownership is not tracked locally yet.`);
     } else {
       for (const hit of hits) console.log(`Incident: ${hit.title} (resolved by ${hit.resolvedBy})`);
+      for (const hit of outcomes) console.log(hit);
     }
     return 0;
   }
 
   const query = args.query ?? args.trace;
   if (query) {
-    const hits = searchMemory(memory, query);
+    const hits = [...searchMemory(memory, query), ...searchOutcomes(project, query)];
     if (hits.length === 0) {
       console.log(`No recorded context matches "${query}".`);
     } else {
@@ -146,6 +177,20 @@ export function runMain(argv: string[] = process.argv.slice(2)): number {
     return 0;
   }
 
+  try {
+    const store = OutcomeMemory.open(project, { readOnly: true, ingest: false });
+    const status = store.status();
+    if (status.index.outcomes === 0 && status.suppressions.length === 0) {
+      console.log("Project outcome memory is empty. Run reflex check or swarm to record outcomes.");
+    } else {
+      console.log(
+        `Project outcome memory: ${status.index.outcomes} outcome(s), ` +
+          `${status.suppressions.length} active suppression(s) at ${status.dir}.`,
+      );
+    }
+  } catch {
+    console.log("Project outcome memory is empty.");
+  }
   console.log(CONTEXT_HELP);
   return 0;
 }

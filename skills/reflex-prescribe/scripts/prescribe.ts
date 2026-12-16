@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { senseProject } from "../../reflex-core/scripts/sensing.ts";
+import { MemoryStore } from "../../reflex-core/scripts/memory/store.ts";
 import {
   sortFindings,
   type Category,

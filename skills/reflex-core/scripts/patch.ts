@@ -49,6 +49,7 @@ import {
   verificationRegressed,
 } from "./patch/verification.ts";
 import { senseProject, type SensingResult } from "./sensing.ts";
+import { MemoryStore } from "./memory/store.ts";
 
 export { CODEMOD_RULES, codemodDiff, isCodemodEligible, type CodemodResult } from "./patch/codemods.ts";
 export {
@@ -142,6 +143,16 @@ export async function runPatchLoop(options: PatchOptions): Promise<PatchReceipt>
     }
     writeFileSync(receipt.receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
     writeFileSync(receipt.summaryPath, formatReceiptSummary(receipt));
+    if (options.recordMemory !== false) {
+      try {
+        MemoryStore.open(project, {
+          artifactDir,
+          config: options.memoryConfig,
+        }).recordPatchReceipt(receipt);
+      } catch {
+        // Memory recording never fails a patch run.
+      }
+    }
     return receipt;
   };
 
@@ -261,7 +272,9 @@ export async function runPatchLoop(options: PatchOptions): Promise<PatchReceipt>
           break;
         }
         const prompt = buildPrompt(goal, constraints, findings, isoProject, targetFiles, {
-          roleTemplate: options.promptTemplate,
+          roleTemplate: options.historyDigest
+            ? `${options.promptTemplate ?? ""}\n\n${options.historyDigest}`.trim()
+            : options.promptTemplate,
           contextBudgetChars: options.contextBudgetChars,
           excerptAroundFindings: options.excerptAroundFindings,
         });
@@ -298,7 +311,8 @@ export async function runPatchLoop(options: PatchOptions): Promise<PatchReceipt>
       const after = senseProject(isoProject);
       record.findingsAfter = after.findings.length;
       const afterKeys = new Set(after.findings.map(targetedKey));
-      record.targetedResolved = [...targetedKeys].filter((k) => !afterKeys.has(k)).length;
+      record.resolvedKeys = [...targetedKeys].filter((k) => !afterKeys.has(k));
+      record.targetedResolved = record.resolvedKeys.length;
       const baselineIds = new Set(baseline.findings.map((f) => f.id));
       const newCriticalHigh = after.findings.filter(
         (f) => (f.severity === "critical" || f.severity === "high") && !baselineIds.has(f.id),

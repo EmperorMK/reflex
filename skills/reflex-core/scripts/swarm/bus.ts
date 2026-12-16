@@ -20,6 +20,8 @@ export const MAX_FILES_PER_AGENT = 5;
 export interface RankedFinding {
   finding: Finding;
   rankScore: number;
+  /** Bounded outcome-history adjustment (Phase 4), 0 without memory. */
+  memoryAdjustment: number;
   /** Findings sharing this file, capped; a blast-radius estimate. */
   blastRadius: number;
 }
@@ -46,7 +48,10 @@ const SEVERITY_RANK: Record<Severity, number> = {
 const CONFIDENCE_FACTOR: Record<Finding["confidence"], number> = {
   high: 1, medium: 0.7, low: 0.4,
 };
-export function rankFindings(findings: Finding[]): RankedFinding[] {
+export function rankFindings(
+  findings: Finding[],
+  adjustmentFor?: (finding: Finding) => number,
+): RankedFinding[] {
   const perFile = new Map<string, number>();
   for (const finding of findings) {
     perFile.set(finding.file, (perFile.get(finding.file) ?? 0) + 1);
@@ -54,10 +59,12 @@ export function rankFindings(findings: Finding[]): RankedFinding[] {
   return findings
     .map((finding) => {
       const blastRadius = Math.min(perFile.get(finding.file) ?? 1, 5);
+      const memoryAdjustment = adjustmentFor ? adjustmentFor(finding) : 0;
       const rankScore =
         SEVERITY_WEIGHTS[finding.severity] * CONFIDENCE_FACTOR[finding.confidence] +
-        blastRadius;
-      return { finding, rankScore, blastRadius };
+        blastRadius +
+        memoryAdjustment;
+      return { finding, rankScore, memoryAdjustment, blastRadius };
     })
     .sort((a, b) => {
       if (b.rankScore !== a.rankScore) return b.rankScore - a.rankScore;
@@ -77,7 +84,11 @@ function ruleFamily(rule: string): string {
  * enabled roles filter with recorded reasons, per-agent caps trim
  * with recorded reasons, assignments rank by their top finding.
  */
-export function planSwarm(findings: Finding[], config: SwarmConfig): SwarmPlan {
+export function planSwarm(
+  findings: Finding[],
+  config: SwarmConfig,
+  adjustmentFor?: (finding: Finding) => number,
+): SwarmPlan {
   const dropped: SwarmPlan["dropped"] = [];
   const duplicates: SwarmPlan["duplicates"] = [];
 
@@ -137,7 +148,7 @@ export function planSwarm(findings: Finding[], config: SwarmConfig): SwarmPlan {
     }
   }
 
-  const ranked = rankFindings(routable);
+  const ranked = rankFindings(routable, adjustmentFor);
   const assignments: AgentAssignment[] = [];
   for (const category of CATEGORIES) {
     if (!config.enabledRoles.includes(category)) continue;

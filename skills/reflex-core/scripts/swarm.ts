@@ -6,8 +6,10 @@
  * Phase 2 verified patch loop: isolated worktree, diff-only patches,
  * reproduce/verify, receipts, approval tiers. The swarm adds routing,
  * ranking, budgets, conflict handling, and review. It never writes
- * to the user tree directly and never learns from history (that is
- * Phase 4, not implemented).
+ * to the user tree directly. Phase 4 memory suppresses known false
+ * positives, adjusts ranking within bounded limits, and feeds each
+ * specialist a redacted history digest; --no-memory reproduces
+ * Phase 3 routing exactly.
  *
  * Determinism: routing, dedupe, and ranking are pure functions of the
  * findings and config. Same input, same plan. Codemod-eligible
@@ -33,6 +35,8 @@ import {
   type ReviewVerdict,
 } from "./patch.ts";
 import { senseProject } from "./sensing.ts";
+import { MemoryStore } from "./memory/store.ts";
+import type { MemoryConfigOverrides } from "./memory/types.ts";
 import { MAX_FILES_PER_AGENT, planSwarm, type AgentAssignment, type SwarmPlan } from "./swarm/bus.ts";
 import { SwarmGovernor, type GovernorDecision } from "./swarm/governor.ts";
 import { detectProposalConflicts, reviewProposal, type ProposalConflict } from "./swarm/review.ts";
@@ -115,6 +119,17 @@ export interface SwarmReceipt {
     conflicts: SwarmPlan["conflicts"];
   };
   governorLog: GovernorDecision[];
+  memory: {
+    enabled: boolean;
+    suppressed: number;
+    autoSuppressed: number;
+    corruptLines: number;
+    suppressionFileErrors: number;
+    historyInformed: boolean;
+    suppressedFindings: Array<{
+      id: string; rule: string; file: string; reason: string; source: string;
+    }>;
+  };
   agents: AgentReceipt[];
   proposalConflicts: ProposalConflict[];
   totals: {
@@ -160,6 +175,11 @@ export interface SwarmOptions {
   llmForRole?: (role: SpecialistRole, model: string) => LlmFn | undefined;
   /** Reviewer LLM, used only when config.reviewLlm is on. */
   reviewLlmFn?: LlmFn;
+  /** Disable outcome memory entirely (Phase 3 behavior). */
+  noMemory?: boolean;
+  /** Route suppressed findings too. */
+  noSuppress?: boolean;
+  memoryConfig?: MemoryConfigOverrides;
 }
 
 export async function runSwarm(options: SwarmOptions): Promise<SwarmReceipt> {
@@ -167,8 +187,28 @@ export async function runSwarm(options: SwarmOptions): Promise<SwarmReceipt> {
   const project = resolve(options.project);
   const config = resolveSwarmConfig(options.config ?? {});
   const artifactDir = resolve(options.artifactDir ?? join(project, ".reflex"));
-  const findings = options.findings ?? senseProject(project).findings;
-  const plan = planSwarm(findings, config);
+  const sensed = options.findings ?? senseProject(project).findings;
+  const memory = MemoryStore.open(project, {
+    artifactDir,
+    config: {
+      ...options.memoryConfig,
+      ...(options.noMemory ? { enabled: false } : {}),
+    },
+  });
+  if (memory.enabled) memory.recordCheck(sensed, null);
+  const partition =
+    memory.enabled && !options.noSuppress
+      ? memory.partition(sensed)
+      : { active: sensed, suppressed: [], autoCreated: [], suppressionFileErrors: [] };
+  const findings = partition.active;
+  const historyInformed =
+    memory.enabled &&
+    memory.outcomes.some((record) => sensed.some((f) => f.rule === record.rule));
+  const plan = planSwarm(
+    findings,
+    config,
+    memory.enabled ? memory.adjustmentFn() : undefined,
+  );
   const governor = new SwarmGovernor(config, startedAt);
   const apply = options.apply === true;
   const concurrency = apply ? 1 : config.concurrency;
@@ -322,7 +362,15 @@ export async function runSwarm(options: SwarmOptions): Promise<SwarmReceipt> {
             ? "codemod"
             : `${options.providerLabel ?? "llm"} (${model}, ${specialist.tier} tier)`,
         promptTemplate: specialist.promptTemplate,
-        contextBudgetChars: specialist.contextBudgetChars,
+        historyDigest: memory.enabled
+          ? memory.digest(specialist.id, assignment.findings, 1200) || undefined
+          : undefined,
+        recordMemory: false,
+        contextBudgetChars: Math.max(
+          1000,
+          specialist.contextBudgetChars -
+            (memory.enabled ? memory.digest(specialist.id, assignment.findings, 1200).length : 0),
+        ),
         excerptAroundFindings: true,
         reviewer: (proposal) =>
           reviewProposal(proposal, {
@@ -460,7 +508,7 @@ export async function runSwarm(options: SwarmOptions): Promise<SwarmReceipt> {
     project,
     apply,
     config,
-    findingsTotal: findings.length,
+    findingsTotal: sensed.length,
     plan: {
       assignments: plan.assignments.map((assignment) => ({
         role: assignment.role.id,
@@ -474,6 +522,21 @@ export async function runSwarm(options: SwarmOptions): Promise<SwarmReceipt> {
       conflicts: plan.conflicts,
     },
     governorLog: governor.decisions,
+    memory: {
+      enabled: memory.enabled,
+      suppressed: partition.suppressed.length,
+      autoSuppressed: partition.autoCreated.length,
+      corruptLines: memory.corruptLines,
+      suppressionFileErrors: memory.enabled ? memory.suppressionFileErrors.length : 0,
+      historyInformed,
+      suppressedFindings: partition.suppressed.map((entry) => ({
+        id: entry.finding.id,
+        rule: entry.finding.rule,
+        file: entry.finding.file,
+        reason: entry.suppression.reason,
+        source: entry.suppression.source,
+      })),
+    },
     agents,
     proposalConflicts,
     totals,
@@ -486,6 +549,13 @@ export async function runSwarm(options: SwarmOptions): Promise<SwarmReceipt> {
     `${redactSecretsInText(JSON.stringify(receipt, null, 2))}\n`,
   );
   writeFileSync(receipt.summaryPath, formatSwarmSummary(receipt));
+  if (memory.enabled) {
+    try {
+      memory.recordSwarmReceipt(receipt);
+    } catch {
+      // Memory recording never fails a swarm run.
+    }
+  }
   return receipt;
 }
 
@@ -520,6 +590,21 @@ export function formatSwarmSummary(receipt: SwarmReceipt): string {
     `- Outcomes: proposed ${receipt.totals.proposed}, applied ${receipt.totals.applied}, ` +
       `rejected ${receipt.totals.rejected}, vetoed ${receipt.totals.vetoed}, ` +
       `conflict ${receipt.totals.conflict}`,
+    ...(receipt.memory.enabled
+      ? [
+          `- Memory: ${receipt.memory.suppressed} suppressed finding(s)` +
+            (receipt.memory.autoSuppressed > 0
+              ? `, ${receipt.memory.autoSuppressed} auto-suppression(s) created`
+              : "") +
+            (receipt.memory.historyInformed ? ", ranking history-informed" : "") +
+            (receipt.memory.corruptLines > 0
+              ? `, ${receipt.memory.corruptLines} corrupt memory line(s) skipped`
+              : "") +
+            (receipt.memory.suppressionFileErrors > 0
+              ? `, ${receipt.memory.suppressionFileErrors} suppressions.md parse error(s), entries not applied`
+              : ""),
+        ]
+      : []),
     `- Created: ${receipt.createdAt}`,
     `- Finished: ${receipt.finishedAt}`,
     "",

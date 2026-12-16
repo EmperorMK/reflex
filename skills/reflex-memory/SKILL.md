@@ -1,150 +1,114 @@
 ---
 name: reflex-memory
-description: Production memory and learning loop. Remembers patterns from past fixes, incidents, and decisions. Compounds knowledge over time.
-version: "1.0.0"
+description: Phase 4 outcome memory and learning. Hybrid store: append-only JSONL outcome log in .reflex/memory/ with a generated MEMORY.md digest, plus human-authored suppressions.md at the project root. Accountable suppression, bounded ranking influence, specialist history digests. Local, redacted, deletable.
 ---
 
 # Reflex Memory
 
-Production memory that compounds. Every incident diagnosed teaches the model something new.
+Reflex remembers outcomes per project and gets sharper: known false
+positives stop re-flagging, historically proven rules rank up,
+repeatedly vetoed ones rank down, and specialists get a bounded
+history digest. Everything is local files you can inspect and
+delete. Empty memory prints empty, honestly.
 
-## What It Does
+## Store
 
-1. **Remembers patterns** — Stores what broke, why, and how it was fixed
-2. **Compounds knowledge** — Each resolved incident improves future predictions
-3. **Connects context** — Links code changes to past incidents
-4. **Surfaces insights** — Warns about high-risk patterns before merge
+Events are JSONL because append, parse, and dedupe want a log;
+decisions are markdown because humans author and review them; the
+digest is generated.
+
+- `.reflex/memory/outcomes.jsonl`: append-only log, one JSON object
+  per line (outcomes, suppressions, ingested-receipt markers).
+- `.reflex/memory/index.json`: derived counts, rebuilt from the log.
+- `.reflex/memory/MEMORY.md`: generated digest, rewritten whenever
+  outcomes change and via `reflex memory digest` (`--stdout` prints
+  it). Marked do-not-hand-edit, never read back as input. Store
+  stats, active suppressions by source, auto-suppression watchlist,
+  per-rule learning table, last 20 outcomes, parse warnings. A
+  digest write failure warns and never fails a run.
+- `suppressions.md` at the project root: human-authored suppression
+  decisions, committable and reviewable in PRs, deliberately not
+  under gitignored `.reflex/`. Configurable via
+  `memory.suppressionsPath` / `REFLEX_MEMORY_SUPPRESSIONS_PATH`.
+- Records carry finding ids, rules, files, lines, severities.
+  Evidence is redacted; secret values are never stored.
+- Sources: check runs and patch/swarm receipts. Existing receipts
+  in `.reflex/` ingest automatically on read, idempotent by receipt
+  id. A corrupt line is skipped with a warning count.
+- Add `.reflex/` to the project `.gitignore`. Delete the store with
+  `reflex memory forget --yes` or by removing the directory.
 
 ## Usage
 
 ```bash
-# View memory status
-reflex memory --status
-
-# Search past incidents
-reflex memory --search "checkout failed"
-
-# Add a resolved incident
-reflex memory --add "Fixed auth timeout by adding retry logic"
-
-# Get insights for current changes
-reflex memory --insights
-
-# Export memory for backup
-reflex memory --export ./reflex-memory-backup.json
-
-# Import memory
-reflex memory --import ./reflex-memory-backup.json
+reflex memory status                  # store, counts, suppressions
+reflex memory list                    # suppressions, recent outcomes
+reflex memory suppress <id|rule> --reason "reviewed fixture"
+reflex memory suppress <rule> --file src/a.ts --reason "sandboxed" --expires-days 30
+reflex memory suppress <rule> --reason "reviewed" --to-file --author "Your Name"
+reflex memory digest                  # regenerate MEMORY.md
+reflex memory digest --stdout         # print the digest
+reflex memory unsuppress <id|rule>
+reflex memory decline <finding-id>    # record a user decline
+reflex memory ingest                  # backfill from existing receipts
+reflex memory export --out memory.json
+reflex memory import memory.json
+reflex memory forget --yes
 ```
 
-## Memory Structure
+Legacy flags `--status`, `--search`, `--insights`, `--export`,
+`--import` still work against the real store.
 
-```json
-{
-  "incidents": [
-    {
-      "id": "inc-001",
-      "timestamp": "2026-03-24T10:30:00Z",
-      "title": "Checkout failed for legacy users",
-      "rootCause": "Config schema mismatch in payment-service",
-      "fix": "Added migration step in deploy script",
-      "files": ["src/checkout/service.ts", "config/schema.json"],
-      "patterns": ["config-migration", "legacy-compat"],
-      "severity": "high",
-      "resolvedBy": "auth-fix-branch"
-    }
-  ],
-  "patterns": [
-    {
-      "name": "config-migration",
-      "riskScore": 0.72,
-      "occurrences": 3,
-      "commonFix": "Add migration step before config load"
-    }
-  ],
-  "decisions": [
-    {
-      "id": "dec-001",
-      "timestamp": "2026-03-20T14:00:00Z",
-      "context": "SSO implementation",
-      "decision": "Used OAuth2 with PKCE flow",
-      "rationale": "Mobile-friendly, no client secrets",
-      "alternatives": ["SAML", "OIDC implicit flow"]
-    }
-  ]
-}
-```
+## Suppression rules
 
-## Learning Loop
+- Sources are labelled everywhere: `file` (suppressions.md),
+  `explicit` (memory suppress, stored in the log), `auto`
+  (repeated-rejection rule).
+- Explicit suppression requires a reason. It can target one finding
+  id or a rule, optionally scoped to a file, optionally expiring.
+- suppressions.md: one `##` section per entry with bullet fields
+  `rule` or `finding` (exactly one), `reason` (required), `file`,
+  `expires` (YYYY-MM-DD, end of date UTC), `author`. Free prose,
+  HTML comments, and fenced blocks are ignored. Strict per entry:
+  missing reason, unknown field, malformed date, or duplicate entry
+  is reported with entry and line and not applied; valid entries
+  still apply. Removing an entry removes the suppression.
+  `suppress --to-file` appends an entry, creating the file with a
+  format header when absent and refusing duplicates.
+- Auto-suppression: the same rule in the same file rejected by the
+  reviewer or declined by the user at least
+  `memory.autoSuppressThreshold` times (default 3) is suppressed
+  until the review date (`memory.suppressionReviewDays`, default
+  90), then needs fresh rejections to re-trigger.
+- Critical security findings are never auto-suppressed. Only an
+  explicit suppression with a reason can hide one, in the store or
+  as a reasoned suppressions.md entry.
+- Suppressed findings leave the gate, score, prescribe, and swarm
+  routing, but are always counted and listed with their reason in
+  check output and `--json`. `--no-suppress` shows everything.
+  `--no-memory` ignores suppressions.md too and reproduces Phase 3
+  behavior exactly.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                      INCIDENT ARRIVES                        │
-│   Ticket, alert, or PR question starts the workflow         │
-└────────────────────────────┬────────────────────────────────┘
-                             │
-                             ▼
-┌─────────────────────────────────────────────────────────────┐
-│                   CONTEXT ASSEMBLED                          │
-│   Signals, code, deploys, owners pulled into same thread    │
-└────────────────────────────┬────────────────────────────────┘
-                             │
-                             ▼
-┌─────────────────────────────────────────────────────────────┐
-│                   RESOLVED & STORED                          │
-│   Patterns, decisions, validation saved for next workflow  │
-└────────────────────────────┬────────────────────────────────┘
-                             │
-                             ▼
-┌─────────────────────────────────────────────────────────────┐
-│                   NEXT INCIDENT FASTER                       │
-│   Model already knows: "This pattern caused X before"       │
-└─────────────────────────────────────────────────────────────┘
-```
+## Ranking influence
 
-## Insights Output
+Bounded and deterministic: verified resolutions and reappearances
+rank a rule up, reviewer vetoes and user declines rank it down,
+clamped to `memory.rankingInfluence` (default 2, max 5) so severity
+still dominates. The exact formula is in the README Phase 4
+section. Specialist prompts carry a redacted history digest for
+their category, inside the existing context budget.
 
-```
-═ REFLEX MEMORY INSIGHTS ═
+## Config
 
-Analyzing current changes against production memory...
+`memory` in `reflex.config.ts`: `enabled`, `storePath`,
+`suppressionsPath`, `autoSuppressThreshold`, `rankingInfluence`,
+`retentionMaxRecords`, `suppressionReviewDays`. Environment
+overrides: `REFLEX_MEMORY_ENABLED`, `REFLEX_MEMORY_PATH`,
+`REFLEX_MEMORY_SUPPRESSIONS_PATH`,
+`REFLEX_MEMORY_AUTO_SUPPRESS_THRESHOLD`,
+`REFLEX_MEMORY_RANKING_INFLUENCE`,
+`REFLEX_MEMORY_RETENTION_MAX_RECORDS`,
+`REFLEX_MEMORY_SUPPRESSION_REVIEW_DAYS`. No secrets in config.
 
-┌─ MATCHED PATTERNS ──────────────────────────────────┐
-│                                                       │
-│  ⚠ config-migration (72% risk)                       │
-│    → Occurred 3 times in past 6 months               │
-│    → Common fix: Add migration step                  │
-│    → Last incident: 2026-03-24 (checkout timeout)    │
-│                                                       │
-│  ⚠ async-timeout (58% risk)                         │
-│    → Occurred 2 times in past 3 months              │
-│    → Common fix: Add retry with exponential backoff │
-│    → Last incident: 2026-03-10 (payment webhook)    │
-│                                                       │
-└───────────────────────────────────────────────────────┘
-
-RECOMMENDATIONS:
-  1. Add config migration step before deploy
-  2. Wrap async calls in retry logic
-
-CONFIDENCE: Based on 15 resolved incidents in memory
-═══════════════════════════════════════════════════════
-```
-
-## Configuration
-
-```yaml
-# .reflex.yml
-memory:
-  # Where to store memory
-  storage: .reflex/memory.json
-  
-  # How long to keep incidents
-  retentionDays: 365
-  
-  # Minimum occurrences to become a pattern
-  patternThreshold: 2
-  
-  # Auto-learn from resolved incidents
-  autoLearn: true
-```
+Not true: no cross-project learning, no CVE database. Each
+project's store is independent and local only.

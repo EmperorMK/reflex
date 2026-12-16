@@ -18,6 +18,10 @@ import { resolve } from "node:path";
 import { cloneGitHubRepo, isGitHubRef, type ClonedRepo } from "../../reflex-core/scripts/safety.ts";
 import { senseProject, type SensingResult } from "../../reflex-core/scripts/sensing.ts";
 import {
+  applyMemoryToResult,
+  type MemoryAwareResult,
+} from "../../reflex-core/scripts/memory.ts";
+import {
   CATEGORIES,
   exitCodeForFindings,
   formatFindingsReport,
@@ -25,6 +29,7 @@ import {
 } from "../../reflex-core/scripts/findings.ts";
 
 export type { SensingResult };
+export type { MemoryAwareResult };
 
 /** Legacy Phase 0 metric names mapped to Phase 1 categories. */
 const LEGACY_METRIC_CATEGORY: Record<string, Category> = {
@@ -39,7 +44,8 @@ const LEGACY_METRIC_CATEGORY: Record<string, Category> = {
 export function introspectProject(
   projectPath: string,
   targetMetric?: string,
-): SensingResult {
+  memory: { noMemory?: boolean; noSuppress?: boolean; record?: boolean } = {},
+): MemoryAwareResult {
   const category = targetMetric
     ? (LEGACY_METRIC_CATEGORY[targetMetric] ??
       (CATEGORIES.includes(targetMetric as Category) ? (targetMetric as Category) : undefined))
@@ -49,7 +55,14 @@ export function introspectProject(
       `Unknown metric or category: ${targetMetric}. Categories: ${CATEGORIES.join(", ")}`,
     );
   }
-  return senseProject(projectPath, category ? { categories: [category] } : {});
+  const result = senseProject(projectPath, category ? { categories: [category] } : {});
+  return applyMemoryToResult(projectPath, result, {
+    noSuppress: memory.noSuppress,
+    record: memory.record,
+    // Category-filtered scans must not mark other categories resolved.
+    recordResolved: category === undefined,
+    config: memory.noMemory ? { enabled: false } : undefined,
+  });
 }
 
 const HELP = `
@@ -67,6 +80,8 @@ Options:
   --output <file>       Also save JSON output to a file
   --verbose             Show all findings with fix hints
   --gate                Exit 1 when critical/high findings exist
+  --no-memory           Disable outcome memory (Phase 3 behavior)
+  --no-suppress         Show suppressed findings in the gate and score
   -h, --help            Show this help
 
 Exit codes: 0 ok, 1 gate failure (critical/high findings), 2 usage error.
@@ -86,6 +101,8 @@ function main(): void {
         output: { type: "string" },
         verbose: { type: "boolean", default: false },
         gate: { type: "boolean", default: false },
+        "no-memory": { type: "boolean", default: false },
+        "no-suppress": { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
       allowPositionals: true,
@@ -134,7 +151,12 @@ function main(): void {
       process.exitCode = 2;
       return;
     }
-    const result = introspectProject(projectPath, categoryArg);
+    const result = introspectProject(projectPath, categoryArg, {
+      noMemory: values["no-memory"] as boolean,
+      noSuppress: values["no-suppress"] as boolean,
+      // A cloned repo is not the user's project; never record into it.
+      record: cloned === null,
+    });
     const json = JSON.stringify(result, null, 2);
     if (values.output) writeFileSync(values.output as string, `${json}\n`);
     if (values.json) {
@@ -145,6 +167,32 @@ function main(): void {
         result,
         values.verbose as boolean,
       ));
+      if (result.memory.enabled && result.memory.suppressed > 0) {
+        console.log(
+          `  Memory: ${result.memory.suppressed} suppressed finding(s) excluded ` +
+            "from the gate and score (see --json suppressed, or --no-suppress).",
+        );
+        for (const entry of result.suppressed) {
+          console.log(
+            `    suppressed [${entry.finding.rule}] ${entry.finding.file}:${entry.finding.line}: ` +
+              `${entry.suppression.reason} (${entry.suppression.source})`,
+          );
+        }
+      }
+      if (result.memory.suppressionFileErrors > 0) {
+        console.log(
+          `  Memory: ${result.memory.suppressionFileErrors} suppressions.md parse ` +
+            "error(s); those entries were not applied.",
+        );
+        for (const warning of result.memory.suppressionFileWarnings) {
+          console.log(`    ${warning}`);
+        }
+      }
+      if (result.memory.corruptLines > 0) {
+        console.log(
+          `  Memory: ${result.memory.corruptLines} corrupt store line(s) skipped.`,
+        );
+      }
     }
     if (values.gate) process.exitCode = exitCodeForFindings(result.findings);
   } catch (error) {

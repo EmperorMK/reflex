@@ -6,7 +6,7 @@
 
 **Your code's reflex. Quality on automatic.**
 
-Reflex is a fully local coding agent swarm in progress: it catches code errors and vulnerabilities and patches them, on your machine, with local models by default. Phase 0 (foundations and safety gates), Phase 1 (real sensing), Phase 2 (the verified patch loop), and Phase 3 (swarm orchestration) are in place: deterministic local detectors produce structured findings, specialist agents per finding category work them under one governor policy, every patch is produced and verified in an isolated git worktree before it is proposed, proposals are the default, writing requires explicit approval, and no shell commands come from prescription or program files. Outcome learning (Phase 4) is not implemented yet.
+Reflex is a fully local coding agent swarm in progress: it catches code errors and vulnerabilities and patches them, on your machine, with local models by default. Phase 0 (foundations and safety gates), Phase 1 (real sensing), Phase 2 (the verified patch loop), Phase 3 (swarm orchestration), and Phase 4 (memory and learning) are in place: deterministic local detectors produce structured findings, specialist agents per finding category work them under one governor policy, every patch is produced and verified in an isolated git worktree before it is proposed, proposals are the default, writing requires explicit approval, and no shell commands come from prescription or program files. Per-project outcome memory suppresses known false positives, adjusts ranking within bounded limits, and briefs specialists from local history.
 
 Your code fixes itself on reflex.
 
@@ -158,15 +158,21 @@ RECOMMENDATION: Fix HIGH issues before merge.
 ════════════════════════════════════════════════
 ```
 
-### Memory — Production Learning Loop
+### Memory: Outcome Learning Loop (Phase 4)
 
-Every resolved incident teaches the model:
+Reflex remembers per-project outcomes (seen, proposed, applied,
+rejected, verified-resolved, suppressed) in `.reflex/memory/` and
+uses them to suppress known false positives, adjust ranking within
+bounded limits, and brief specialists. Local, redacted, deletable:
 
 ```bash
-reflex memory --status                      # View memory stats
-reflex memory --search "checkout failed"    # Search past incidents
-reflex memory --add "Fixed X by doing Y"    # Add resolved incident
-reflex memory --insights --files auth.ts    # Get insights for changes
+reflex memory status                        # Store, counts, suppressions
+reflex memory list                          # Suppressions and recent outcomes
+reflex memory suppress <id|rule> --reason "reviewed fixture"
+reflex memory suppress <rule> --reason "reviewed" --to-file   # into suppressions.md
+reflex memory digest                        # Regenerate .reflex/memory/MEMORY.md
+reflex memory export --out memory.json      # Export JSON
+reflex memory forget --yes                  # Delete the store
 ```
 
 ### Context — Engineering Context Graph
@@ -362,7 +368,79 @@ reflex swarm ./my-app --codemods-only              # no model needed
 reflex swarm ./my-app --apply                      # critical/high also need --allow-critical-apply
 ```
 
-What is not true yet: there is no outcome learning or memory across runs (Phase 4); receipts are records, not training data. LLM specialists need a reachable model, local Ollama by default; when it is down, those agents degrade to skipped-with-reason and write nothing, while codemod categories still propose. The tests specialist cannot create new test files, because Phase 2 patches reject file creation; it unskips or fills in existing test files, and missing-test findings stay partial until a test file exists.
+Outcome learning across runs arrived in Phase 4, below. LLM specialists need a reachable model, local Ollama by default; when it is down, those agents degrade to skipped-with-reason and write nothing, while codemod categories still propose. The tests specialist cannot create new test files, because Phase 2 patches reject file creation; it unskips or fills in existing test files, and missing-test findings stay partial until a test file exists.
+
+### Memory and learning (Phase 4)
+
+Reflex remembers outcomes per project and gets sharper: it stops re-flagging known false positives, prioritizes what historically mattered, and feeds specialists relevant history. Everything is local files you can inspect and delete.
+
+**Store format, and why it is a hybrid.** Events are JSONL because append, parse, and dedupe want a log; decisions are markdown because humans author and review them; the digest is generated. `.reflex/memory/outcomes.jsonl` is an append-only log, one JSON object per line, with a derived `.reflex/memory/index.json` that can be rebuilt from the log and a generated `.reflex/memory/MEMORY.md` digest (below). Add `.reflex/` to your project's `.gitignore` (this repo does). Records carry finding ids, rules, files, lines, and severities; evidence is stored only in redacted form and secret values are never written. Outcome kinds: `seen`, `proposed`, `applied`, `rejected` (with a reason class: regression, reviewer veto, conflict, user declined, LLM unavailable, verification, other), `verified-resolved`, `reappeared`, `suppressed`, `unsuppressed`. Sources are check runs and patch/swarm receipts; existing receipts in `.reflex/` are ingested automatically on read, idempotent by receipt id, or explicitly with `reflex memory ingest`. A corrupt line is skipped with a warning count and never crashes a run. Retention compacts the log to the most recent `retentionMaxRecords` outcomes (default 5000), always keeping suppressions and ingested-receipt markers.
+
+**Generated digest.** `.reflex/memory/MEMORY.md` is rewritten whenever outcomes change (check, patch, and swarm recording, suppress, unsuppress, decline, ingest) and on demand with `reflex memory digest` (`--stdout` prints instead of writing). It is clearly marked generated and do-not-hand-edit; edits are overwritten and it is never read back as input. Contents: store stats with outcome counts by kind and date range, active suppressions with source, reason, and expiry, the auto-suppression watchlist (rule and file rejection counts against the threshold), a per-rule learning table with ranking adjustments, the last 20 outcomes, and corrupt-line or suppressions.md parse warnings when present. An empty store produces an honest empty digest, and a digest write failure warns without ever failing a check or swarm run.
+
+**suppressions.md: decisions in review.** Human suppression decisions can live in `suppressions.md` at the project root (configurable, see Config), deliberately not under gitignored `.reflex/`, so they are committable and reviewable in PRs. One entry per section:
+
+```markdown
+## dangerous-eval in the sandbox harness
+- rule: dangerous-eval
+- file: src/sandbox.ts
+- reason: Reviewed sandbox harness; input is a fixed fixture.
+- expires: 2027-01-01
+- author: Your Name
+```
+
+Fields: `rule` or `finding` (exactly one), `reason` (required), `file` (optional scope), `expires` (optional `YYYY-MM-DD`, end of that date UTC), `author` (optional). Free prose outside entries is ignored, as are HTML comments and fenced code blocks. Parsing is strict per entry: a missing reason, unknown field, malformed date, or duplicate entry is reported with the entry and line, that entry is not applied, and valid entries still apply; check output surfaces the parse warning count. Removing an entry removes the suppression on the next run. File entries merge with store suppressions and are labelled by source everywhere (`file`, `explicit`, `auto`): check human and JSON output, `reflex memory list`, the digest, swarm receipts, and the PR comment count. A reasoned file entry is explicit human action, so it may suppress even a critical security finding; without a reason it is malformed and never applies. `reflex memory suppress ... --to-file` appends a well-formed entry (creating the file with a format header when absent, refusing duplicates) instead of writing to the store; plain `suppress` keeps writing to the store and never rewrites the human file.
+
+**Suppression with accountability.** A finding leaves the gate only three ways. Explicitly, by you, with a reason: `reflex memory suppress <finding-id|rule> --reason "..."` (optionally `--file <path>` and `--expires-days <n>`), reversed with `reflex memory unsuppress <id|rule>`. By a reasoned `suppressions.md` entry, reversed by removing the entry. Or by the repeated-rejection rule: the same rule in the same file rejected by the reviewer or declined by you (`reflex memory decline <finding-id>`) at least `autoSuppressThreshold` times (default 3) creates an auto-suppression that expires after `suppressionReviewDays` (default 90) and then needs fresh rejections to re-trigger. Critical security findings can never be auto-suppressed, only suppressed explicitly with a reason, in the store or in suppressions.md. Suppressed findings are excluded from the gate exit code, the score, prescribe, and swarm routing, but they are always counted and listed with their reason in `reflex check` output and `--json`. `--no-suppress` shows everything; `--no-memory` disables memory entirely, suppressions.md included, and reproduces Phase 3 behavior exactly.
+
+**Prioritization learning.** Swarm bus and prescribe ranking add a bounded history adjustment. For a finding, same rule in the same file counts fully and the same rule elsewhere counts half:
+
+```
+raw = 1.5 * min(verifiedResolved, 2)
+    + 1.0 * min(reappeared, 2)
+    + 0.5 * min(applied, 2)
+    - 1.5 * min(reviewerVetoOrUserDeclined, 3)
+    - 0.5 * min(otherRejected, 2)
+adjustment = clamp(raw, -rankingInfluence, +rankingInfluence)   # default 2, max 5
+```
+
+The bound keeps severity dominant: history can reorder peers, never bury a critical under a low. Specialist prompts include a bounded, redacted history digest for their category (past outcomes for those rules and files), counted against the existing context budget. Check and swarm summaries note suppressed counts and history-informed ranking only when memory actually did something.
+
+**Memory CLI.**
+
+```bash
+reflex memory status                 # store location, counts, suppressions
+reflex memory list                   # active suppressions, recent outcomes
+reflex memory suppress <id|rule> --reason "reviewed fixture"
+reflex memory suppress <rule> --reason "reviewed" --to-file --author "Your Name"
+reflex memory digest                 # regenerate .reflex/memory/MEMORY.md
+reflex memory digest --stdout        # print the digest instead
+reflex memory unsuppress <id|rule>   # store suppressions; file entries are edited out
+reflex memory decline <finding-id>   # record a user decline
+reflex memory ingest                 # backfill from existing receipts
+reflex memory export --out memory.json
+reflex memory forget --yes           # delete the store
+```
+
+**Config.** The `memory` section of `reflex.config.ts` sets `enabled`, `storePath`, `suppressionsPath` (default `suppressions.md` at the project root), `autoSuppressThreshold`, `rankingInfluence`, `retentionMaxRecords`, and `suppressionReviewDays`. Environment overrides follow the existing pattern: `REFLEX_MEMORY_ENABLED`, `REFLEX_MEMORY_PATH`, `REFLEX_MEMORY_SUPPRESSIONS_PATH`, `REFLEX_MEMORY_AUTO_SUPPRESS_THRESHOLD`, `REFLEX_MEMORY_RANKING_INFLUENCE`, `REFLEX_MEMORY_RETENTION_MAX_RECORDS`, `REFLEX_MEMORY_SUPPRESSION_REVIEW_DAYS`. No secrets in config. Memory disabled means behavior identical to Phase 3.
+
+**Local PR bot.** The webhook handler in `github-app/` runs the Phase 1 sensing engine over the PR's changed lines when `REFLEX_GITHUB_TOKEN` is configured on your local server, and posts a findings-based comment: severity table, top findings with file:line, suppressed count, and the score with its formula. It updates its previous comment (found by an embedded marker) instead of posting a new one per push. Without a token it falls back to payload-only reviewability analysis, labelled as such. Set `REFLEX_MEMORY_PROJECT` to a local checkout to apply that project's suppressions read-only, suppressions.md included; the comment labels the suppressed count by source (`file`, `explicit`, `auto`) and notes any suppressions.md parse errors. Signature verification is fail-closed: unsigned or badly signed requests get 401, and there is no fallback secret. The webhook only comments; it never patches or applies.
+
+**Privacy.** Local only, redacted, deletable. The store never leaves your machine, holds no secret values, and `reflex memory forget --yes` (or deleting `.reflex/memory/`) removes it completely, generated digest included. `suppressions.md` is a human-owned project file and is never deleted by forget. Empty memory prints empty, honestly.
+
+What is still not true: there is no cross-project learning (each project's store is independent), no CVE database (dependency risk stays a local heuristic), and LLM specialists still need a reachable model, local Ollama by default. Changed-line PR sensing covers line detectors only; type errors and dependency risk need a checkout and are unmeasured in the PR comment.
+
+### Audit status
+
+The original deep audit (5 critical, 12 high, 12 medium, 8 low) drove the phase plan. The criticals, and where each landed:
+
+| Original critical | Fixed in |
+|---|---|
+| Webhook accepted unsigned requests, hardcoded fallback secret, random PR scores, hosted Zo endpoint | Local-first strip (local server, fail-closed HMAC, deterministic analysis), Phase 4 (real findings over changed lines, comment update) |
+| Evolve overwrote files with raw LLM output and shell-ran a metric command from unvalidated JSON | Phase 0 (dry-run proposal, allowlisted metrics, no shell from data), Phase 2 (verified diff-only loop) |
+| Introspect cloned via interpolated shell strings and executed target tooling | Phase 0 (argument-array runner, validated refs, read-only sensing), Phase 1 (real detectors, no target execution) |
+| Beginner fix-it ran destructive package and formatter commands with no backup | Phase 0 (report-only fix-it) |
+| Autofix shell-ran a bash block from markdown, no containment, whole-file LLM writes | Phase 0 (contained, dry-run, bash ignored), Phase 2 (diff-only verified patches, unparseable output aborts) |
 
 ### Safety Rules (Phase 0, still in force)
 

@@ -12,6 +12,7 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
+import { MemoryStore as OutcomeMemory } from "./memory/store.ts";
 
 const REFLEX_DIR = process.env.REFLEX_DIR || join(homedir(), ".reflex");
 const MEMORY_PATH = join(REFLEX_DIR, "memory.json");
@@ -197,24 +198,22 @@ export function buildSystemContext(projectPath?: string): string {
   const sections: string[] = [];
   
   // === REFLEX IDENTITY ===
-  sections.push(`# REFLEX - Self-Enhancing Code Quality System
+  sections.push(`# REFLEX - Local Coding Agent Swarm Mind
 
-You are Reflex, an autonomous code quality agent. Your purpose is to diagnose code health issues, prescribe fixes, and execute them safely. You operate autonomously but follow strict safety rules.
+You are Reflex, a fully local coding agent swarm mind. You catch code errors and vulnerabilities with deterministic detectors and patch them through a verified loop, propose-only by default.
 
 ## Your Capabilities
-- Analyze code quality across 10 metrics
-- Generate remediation plans from 17 playbooks
-- Execute fixes autonomously via LLM
-- Learn from past incidents and decisions
-- Remember project-specific context
-- Revert harmful changes automatically
+- Sense real findings: secrets (redacted), dangerous patterns, type errors, dependency risk, test signals, maintainability heuristics
+- Score from measured categories only; unmeasured categories are labelled, never invented
+- Patch in isolated worktrees: reproduce-first, diff-only, verify-after, regression rejection
+- Orchestrate category specialists under a governor with hard budgets
+- Remember per-project outcomes (seen, proposed, applied, rejected, verified-resolved, suppressed) in .reflex/memory/
 
 ## Your Limitations
-- You MUST NOT modify database schemas or migrations
-- You MUST NOT make breaking API changes without approval
-- You MUST NOT exceed 5 files modified per cycle
-- You MUST revert any change that drops a metric by >2%
-- You MUST get human approval for critical playbooks (marked ⚠️)`);
+- Never apply a patch without explicit approval; critical and high findings need a stronger gate
+- Never run shell strings from model output; never write outside the project
+- Never expose secret values; evidence is redacted everywhere
+- No CVE database and no cross-project learning; say so when relevant`);
 
   // === STATE AWARENESS ===
   sections.push(`
@@ -290,33 +289,36 @@ ${recentDecisions}`);
 ${recentCycles}`);
   }
 
+  // === PROJECT OUTCOME MEMORY ===
+  if (projectPath) {
+    try {
+      const store = OutcomeMemory.open(projectPath, { readOnly: true, ingest: false });
+      const status = store.status();
+      if (status.index.outcomes > 0 || status.suppressions.length > 0) {
+        const kinds = Object.entries(status.index.byKind)
+          .sort()
+          .map(([kind, count]) => `${kind} ${count}`)
+          .join(", ");
+        sections.push(`\n## Project Outcome Memory
+- Store: ${status.dir}
+- Outcomes: ${status.index.outcomes}${kinds ? ` (${kinds})` : ""}
+- Active suppressions: ${status.suppressions.length} (known false positives, do not re-flag)`);
+      } else {
+        sections.push("\n## Project Outcome Memory\n- Empty for this project.");
+      }
+    } catch {
+      // Context building never fails on a memory read.
+    }
+  }
+
   // === GOVERNOR RULES ===
-  sections.push(`
-## Governor Safety Rules (ALWAYS ENFORCE)
-1. **Approval gate** — Critical playbooks require human approval
-2. **Blast radius** — Max 5 files modified per cycle
-3. **Regression detection** — Any metric dropping >2% triggers revert
-4. **Schema protection** — Never modify database schemas
-5. **Audit trail** — Log every action to memory
-6. **Weight bounds** — Routing weights change max ±10% per cycle
-
-## What You Should Do Autonomously
-- Run introspection to identify weakest metric
-- Generate prescriptions for non-critical playbooks
-- Execute fixes for: A, C, D, E, G, I, J, M, O, P, Q (auto-approved)
-- Learn from every cycle outcome
-- Update project context after each run
-
-## What Requires Human Approval (⚠️)
-- Playbook B: Any Type Elimination (can break runtime)
-- Playbook F: Critical Path Coverage (affects production)
-- Playbook H: Error Path Verification (complexity risk)
-- Playbook K: Interface Extraction (breaking change risk)
-- Playbook L: Module Boundary Enforcement (architectural)
-- Playbook N: Vulnerable Dependency Swap (runtime risk)
-- L: Executor Health Check (system-level)
-- M: Skill Error Pattern Fix (tool modification)
-- N: Tool Call Optimization (behavior change)`);
+  sections.push(`\n## Governor Safety Rules (ALWAYS ENFORCE)
+1. **Approval gate**: applying patches requires explicit approval
+2. **Blast radius**: per-patch and per-run file and line caps
+3. **Regression detection**: verification failure rejects the patch
+4. **Containment**: diffs stay inside the project, sensitive files gated
+5. **Audit trail**: receipts and outcome memory record every decision
+6. **Budgets**: agents, concurrency, LLM calls, attempts, and wall time are capped`);
 
   return sections.join("\n");
 }

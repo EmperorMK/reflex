@@ -30,3 +30,6 @@ tmp/
 .reflex-backup/
 reflex-proposal.json
 .reflex-history.json
+
+# Reflex receipts and project outcome memory (local only)
+.reflex/

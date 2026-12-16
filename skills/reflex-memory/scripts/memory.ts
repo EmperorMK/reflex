@@ -1,342 +1,398 @@
 #!/usr/bin/env bun
 /**
- * Reflex Memory - Production memory and learning loop
+ * Reflex memory CLI (Phase 4): inspect and control the project
+ * outcome store at .reflex/memory/outcomes.jsonl.
+ *
+ *   reflex memory status [--project <path>] [--json]
+ *   reflex memory list [--project <path>] [--json]
+ *   reflex memory suppress <finding-id|rule> --reason "..." [--file <path>] [--expires-days <n>] [--to-file] [--author <name>]
+ *   reflex memory digest [--stdout]
+ *   reflex memory unsuppress <finding-id|rule|suppression-id>
+ *   reflex memory decline <finding-id> [--reason "..."]
+ *   reflex memory ingest [--project <path>]
+ *   reflex memory export [--out <file>]
+ *   reflex memory forget --yes
+ *
+ * Events live in outcomes.jsonl; MEMORY.md beside it is a generated
+ * digest (do not hand-edit). Human suppression decisions can live
+ * in suppressions.md at the project root, committable and
+ * reviewable in PRs, deliberately not under gitignored .reflex/.
+ * Suppression requires an explicit reason. Repeated reviewer vetoes
+ * or user declines of the same rule in the same file can create an
+ * expiring auto-suppression at the configured threshold; critical
+ * security findings are never auto-suppressed. The store is local,
+ * redacted, inspectable, and deletable. Empty memory prints empty.
  */
-
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
-import { join, dirname } from "node:path";
-import { homedir } from "node:os";
+import { senseProject } from "../../reflex-core/scripts/sensing.ts";
+import { MemoryStore } from "../../reflex-core/scripts/memory/store.ts";
+import { appendSuppressionToFile } from "../../reflex-core/scripts/memory/markdown.ts";
+import type { Category, Severity } from "../../reflex-core/scripts/findings.ts";
 
-const MEMORY_PATH = process.env.REFLEX_MEMORY_PATH || join(homedir(), ".reflex", "memory.json");
+export const MEMORY_USAGE = `Usage: reflex memory <command> [options]
 
-interface Incident {
-  id: string;
-  timestamp: string;
-  title: string;
-  rootCause: string;
-  fix: string;
-  files: string[];
-  patterns: string[];
-  severity: "high" | "medium" | "low";
-  resolvedBy: string;
-}
-
-interface Pattern {
-  name: string;
-  riskScore: number;
-  occurrences: number;
-  commonFix: string;
-}
-
-interface Decision {
-  id: string;
-  timestamp: string;
-  context: string;
-  decision: string;
-  rationale: string;
-  alternatives: string[];
-}
-
-interface MemoryStore {
-  incidents: Incident[];
-  patterns: Pattern[];
-  decisions: Decision[];
-}
-
-function loadMemory(): MemoryStore {
-  if (!existsSync(MEMORY_PATH)) {
-    return { incidents: [], patterns: [], decisions: [] };
-  }
-  try {
-    return JSON.parse(readFileSync(MEMORY_PATH, "utf-8"));
-  } catch {
-    return { incidents: [], patterns: [], decisions: [] };
-  }
-}
-
-function saveMemory(memory: MemoryStore): void {
-  const dir = dirname(MEMORY_PATH);
-  if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true });
-  }
-  writeFileSync(MEMORY_PATH, JSON.stringify(memory, null, 2));
-}
-
-function addIncident(memory: MemoryStore, title: string, rootCause: string, fix: string, files: string[], severity: Incident["severity"]): void {
-  const id = `inc-${Date.now()}`;
-  
-  // Detect patterns from title and rootCause
-  const patterns: string[] = [];
-  if (title.toLowerCase().includes("timeout") || rootCause.toLowerCase().includes("timeout")) {
-    patterns.push("async-timeout");
-  }
-  if (title.toLowerCase().includes("config") || rootCause.toLowerCase().includes("config")) {
-    patterns.push("config-migration");
-  }
-  if (title.toLowerCase().includes("auth") || rootCause.toLowerCase().includes("auth")) {
-    patterns.push("auth-failure");
-  }
-  if (title.toLowerCase().includes("null") || rootCause.toLowerCase().includes("null")) {
-    patterns.push("null-reference");
-  }
-  
-  memory.incidents.push({
-    id,
-    timestamp: new Date().toISOString(),
-    title,
-    rootCause,
-    fix,
-    files,
-    patterns,
-    severity,
-    resolvedBy: "manual-entry",
-  });
-  
-  // Update pattern occurrences
-  for (const patternName of patterns) {
-    const existing = memory.patterns.find(p => p.name === patternName);
-    if (existing) {
-      existing.occurrences++;
-      existing.riskScore = Math.min(1, existing.occurrences * 0.15 + 0.3);
-    } else {
-      memory.patterns.push({
-        name: patternName,
-        riskScore: 0.35,
-        occurrences: 1,
-        commonFix: fix,
-      });
-    }
-  }
-}
-
-function searchMemory(memory: MemoryStore, query: string): { incidents: Incident[]; patterns: Pattern[] } {
-  const lowerQuery = query.toLowerCase();
-  
-  const incidents = memory.incidents.filter(i => 
-    i.title.toLowerCase().includes(lowerQuery) ||
-    i.rootCause.toLowerCase().includes(lowerQuery) ||
-    i.fix.toLowerCase().includes(lowerQuery) ||
-    i.files.some(f => f.toLowerCase().includes(lowerQuery))
-  );
-  
-  const patterns = memory.patterns.filter(p =>
-    p.name.toLowerCase().includes(lowerQuery) ||
-    p.commonFix.toLowerCase().includes(lowerQuery)
-  );
-  
-  return { incidents, patterns };
-}
-
-function getInsights(memory: MemoryStore, changedFiles: string[]): { patterns: Pattern[]; incidents: Incident[] } {
-  const relevantPatterns: Pattern[] = [];
-  const relevantIncidents: Incident[] = [];
-  
-  for (const pattern of memory.patterns) {
-    if (pattern.riskScore > 0.5) {
-      relevantPatterns.push(pattern);
-    }
-  }
-  
-  for (const incident of memory.incidents) {
-    if (incident.files.some(f => changedFiles.some(cf => cf.includes(f) || f.includes(cf)))) {
-      relevantIncidents.push(incident);
-    }
-  }
-  
-  return { patterns: relevantPatterns, incidents: relevantIncidents };
-}
-
-function formatStatus(memory: MemoryStore): string {
-  const lines: string[] = [];
-  
-  lines.push("═ REFLEX MEMORY STATUS ═");
-  lines.push("");
-  lines.push(`Storage: ${MEMORY_PATH}`);
-  lines.push("");
-  lines.push(`Incidents: ${memory.incidents.length}`);
-  lines.push(`Patterns: ${memory.patterns.length}`);
-  lines.push(`Decisions: ${memory.decisions.length}`);
-  lines.push("");
-  
-  if (memory.patterns.length > 0) {
-    lines.push("Top Risk Patterns:");
-    const sorted = [...memory.patterns].sort((a, b) => b.riskScore - a.riskScore);
-    for (const p of sorted.slice(0, 5)) {
-      const riskIcon = p.riskScore > 0.6 ? "⚠️" : p.riskScore > 0.4 ? "⚡" : "✓";
-      lines.push(`  ${riskIcon} ${p.name} (${Math.round(p.riskScore * 100)}% risk, ${p.occurrences}x)`);
-    }
-  }
-  
-  lines.push("");
-  lines.push("═════════════════════════");
-  
-  return lines.join("\n");
-}
-
-function formatSearchResults(results: { incidents: Incident[]; patterns: Pattern[] }, query: string): string {
-  const lines: string[] = [];
-  
-  lines.push(`═ MEMORY SEARCH: "${query}" ═`);
-  lines.push("");
-  
-  if (results.incidents.length > 0) {
-    lines.push(`Found ${results.incidents.length} incidents:`);
-    for (const inc of results.incidents.slice(0, 5)) {
-      lines.push(`  • [${inc.severity.toUpperCase()}] ${inc.title}`);
-      lines.push(`    Root cause: ${inc.rootCause}`);
-      lines.push(`    Fix: ${inc.fix}`);
-      lines.push(`    Date: ${inc.timestamp.split("T")[0]}`);
-      lines.push("");
-    }
-  }
-  
-  if (results.patterns.length > 0) {
-    lines.push(`Found ${results.patterns.length} patterns:`);
-    for (const p of results.patterns) {
-      lines.push(`  • ${p.name} (${Math.round(p.riskScore * 100)}% risk)`);
-      lines.push(`    Common fix: ${p.commonFix}`);
-      lines.push("");
-    }
-  }
-  
-  if (results.incidents.length === 0 && results.patterns.length === 0) {
-    lines.push("No results found.");
-  }
-  
-  lines.push("═════════════════════════");
-  
-  return lines.join("\n");
-}
-
-function formatInsights(insights: { patterns: Pattern[]; incidents: Incident[] }): string {
-  const lines: string[] = [];
-  
-  lines.push("═ REFLEX MEMORY INSIGHTS ═");
-  lines.push("");
-  lines.push("Analyzing current changes against production memory...");
-  lines.push("");
-  lines.push("┌─ MATCHED PATTERNS ──────────────────────────────────┐");
-  lines.push("│                                                       │");
-  
-  if (insights.patterns.length > 0) {
-    for (const p of insights.patterns.slice(0, 3)) {
-      const risk = Math.round(p.riskScore * 100);
-      const icon = risk > 60 ? "⚠️" : "⚡";
-      lines.push(`│  ${icon} ${p.name} (${risk}% risk)`.padEnd(52) + "│");
-      lines.push(`│    → Occurred ${p.occurrences} times`.padEnd(52) + "│");
-      lines.push(`│    → Common fix: ${p.commonFix.slice(0, 30)}`.padEnd(52) + "│");
-      lines.push("│                                                       │");
-    }
-  } else {
-    lines.push("│  No risk patterns detected".padEnd(52) + "│");
-    lines.push("│                                                       │");
-  }
-  
-  lines.push("└───────────────────────────────────────────────────────┘");
-  lines.push("");
-  
-  if (insights.patterns.length > 0) {
-    lines.push("RECOMMENDATIONS:");
-    for (const p of insights.patterns.slice(0, 2)) {
-      lines.push(`  • ${p.commonFix}`);
-    }
-  }
-  
-  lines.push("");
-  lines.push(`CONFIDENCE: Based on ${insights.incidents.length} resolved incidents in memory`);
-  lines.push("═══════════════════════════════════════════════════════");
-  
-  return lines.join("\n");
-}
-
-// CLI
-const { values } = parseArgs({
-  options: {
-    status: { type: "boolean", default: false },
-    search: { type: "string", short: "s" },
-    add: { type: "string" },
-    insights: { type: "boolean", default: false },
-    export: { type: "string" },
-    import: { type: "string" },
-    files: { type: "string" },
-    help: { type: "boolean", short: "h", default: false },
-  },
-  strict: false,
-});
-
-if (values.help) {
-  console.log(`
-Reflex Memory - Production memory and learning loop
-
-Remembers patterns from past fixes. Compounds knowledge over time.
-
-Usage:
-  reflex memory [options]
+Commands:
+  status                 Store location, outcome counts, suppressions
+  list                   Active suppressions and recent outcomes
+  suppress <id|rule>     Suppress a finding or rule (requires --reason)
+                         --to-file writes suppressions.md instead of the store
+  digest [--stdout]      Regenerate the MEMORY.md digest (or print it)
+  unsuppress <id|rule>   Remove a suppression
+  decline <finding-id>   Record a user decline (feeds auto-suppression)
+  ingest                 Backfill outcomes from existing .reflex receipts
+  export [--out <file>]  Export the store as JSON
+  import <file>          Import a previous export (idempotent)
+  forget --yes           Delete the store
 
 Options:
-  --status              Show memory status
-  -s, --search <query>  Search past incidents
-  --add <text>          Add a resolved incident
-  --insights            Get insights for current changes
-  --export <file>       Export memory to file
-  --import <file>       Import memory from file
-  --files <paths>       Files to analyze (comma-separated)
-  -h, --help            Show this help
+  --project <path>       Project path (default: current directory)
+  --reason "..."         Reason for suppress or decline
+  --file <path>          Scope a rule suppression to one file
+  --expires-days <n>     Suppression review/expiry in days
+  --to-file              Append the suppression to suppressions.md
+  --author <name>        Author recorded on a suppressions.md entry
+  --stdout               Print the digest instead of writing MEMORY.md
+  --out <file>           Export destination (default: stdout)
+  --yes                  Confirm forget
+  --json                 Machine-readable output
+  --help, -h             Show this help
 
-Examples:
-  reflex memory --status
-  reflex memory --search "checkout failed"
-  reflex memory --add "Fixed auth timeout by adding retry logic" --files auth.ts
-  reflex memory --insights --files src/checkout/service.ts
-`);
-  process.exit(0);
-}
+Legacy flags still work: --status, --search <query>, --insights,
+--export <file>, --import <file>.`;
 
-const memory = loadMemory();
-
-if (values.status) {
-  console.log(formatStatus(memory));
-  process.exit(0);
-}
-
-if (values.search) {
-  const results = searchMemory(memory, values.search as string);
-  console.log(formatSearchResults(results, values.search as string));
-  process.exit(0);
-}
-
-if (values.add) {
-  const files = (values.files as string)?.split(",").map(f => f.trim()) || [];
-  addIncident(memory, values.add as string, "Manual entry", values.add as string, files, "medium");
-  saveMemory(memory);
-  console.log(`\n✓ Incident added to memory: ${values.add}\n`);
-  process.exit(0);
-}
-
-if (values.insights) {
-  const files = (values.files as string)?.split(",").map(f => f.trim()) || [];
-  const insights = getInsights(memory, files);
-  console.log(formatInsights(insights));
-  process.exit(0);
-}
-
-if (values.export) {
-  writeFileSync(values.export as string, JSON.stringify(memory, null, 2));
-  console.log(`\n✓ Memory exported to: ${values.export}\n`);
-  process.exit(0);
-}
-
-if (values.import) {
-  if (!existsSync(values.import as string)) {
-    console.error(`File not found: ${values.import}`);
-    process.exit(1);
+function printStatus(store: MemoryStore, json: boolean): void {
+  const status = store.status();
+  if (json) {
+    console.log(JSON.stringify(status, null, 2));
+    return;
   }
-  const imported = JSON.parse(readFileSync(values.import as string, "utf-8"));
-  saveMemory(imported);
-  console.log(`\n✓ Memory imported from: ${values.import}\n`);
-  process.exit(0);
+  console.log("REFLEX MEMORY");
+  console.log(`  Store: ${status.dir}`);
+  console.log(`  Digest: ${status.digestPath} (generated, do not hand-edit)`);
+  console.log(`  Suppressions file: ${status.suppressionsPath}`);
+  console.log(`  Enabled: ${status.enabled}`);
+  for (const error of status.suppressionFileErrors) {
+    console.log(
+      `  Warning: suppressions.md line ${error.line} (${error.entry}): ${error.message}`,
+    );
+  }
+  if (status.index.outcomes === 0 && status.suppressions.length === 0) {
+    // status.suppressions merges file, explicit, and auto sources.
+    console.log("  Memory is empty. Run reflex check, patch, or swarm to record outcomes.");
+    return;
+  }
+  console.log(`  Outcomes: ${status.index.outcomes}`);
+  for (const [kind, count] of Object.entries(status.index.byKind).sort()) {
+    console.log(`    ${kind}: ${count}`);
+  }
+  console.log(`  Ingested receipts: ${status.index.ingestedReceipts}`);
+  if (status.index.corruptLines > 0) {
+    console.log(`  Corrupt lines skipped: ${status.index.corruptLines}`);
+  }
+  console.log(`  Active suppressions: ${status.suppressions.length}`);
+  for (const suppression of status.suppressions) {
+    console.log(
+      `    [${suppression.source}] ${suppression.target}` +
+        (suppression.file ? ` in ${suppression.file}` : "") +
+        `: ${suppression.reason}` +
+        (suppression.expiresAt ? ` (expires ${suppression.expiresAt})` : ""),
+    );
+  }
 }
 
-// Default: show status
-console.log(formatStatus(memory));
+function printList(store: MemoryStore, json: boolean): void {
+  const suppressions = store.activeSuppressions();
+  const recent = store.outcomes.slice(-20).reverse();
+  if (json) {
+    console.log(
+      JSON.stringify(
+        { suppressions, suppressionFileErrors: store.suppressionFileErrors, recentOutcomes: recent },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+  for (const error of store.suppressionFileErrors) {
+    console.log(
+      `Warning: suppressions.md line ${error.line} (${error.entry}): ${error.message}`,
+    );
+  }
+  if (suppressions.length === 0 && recent.length === 0) {
+    console.log("Memory is empty: no suppressions, no outcomes recorded.");
+    return;
+  }
+  console.log(`Active suppressions (${suppressions.length}):`);
+  for (const suppression of suppressions) {
+    console.log(
+      `  ${suppression.id} [${suppression.source}] ${suppression.targetType} ` +
+        `${suppression.target}${suppression.file ? ` in ${suppression.file}` : ""}: ` +
+        `${suppression.reason}` +
+        (suppression.expiresAt ? ` (expires ${suppression.expiresAt})` : " (no expiry)"),
+    );
+  }
+  console.log(`Recent outcomes (${recent.length} of ${store.outcomes.length}):`);
+  for (const record of recent) {
+    console.log(
+      `  ${record.ts} ${record.kind} [${record.rule}] ${record.file}:${record.line}` +
+        (record.reasonClass ? ` (${record.reasonClass})` : ""),
+    );
+  }
+}
+
+async function main(): Promise<void> {
+  const argv = process.argv.slice(2);
+  const legacy = argv.find((arg) => arg.startsWith("--"));
+  let command = argv[0] && !argv[0].startsWith("--") ? argv[0] : undefined;
+  const rest = command ? argv.slice(1) : argv;
+  if (!command && legacy) {
+    command =
+      legacy === "--status" ? "status"
+      : legacy === "--insights" ? "status"
+      : legacy === "--search" ? "search"
+      : legacy === "--export" ? "export-legacy"
+      : legacy === "--import" ? "import-legacy"
+      : undefined;
+  }
+  if (!command || command === "help" || argv.includes("--help") || argv.includes("-h")) {
+    console.log(MEMORY_USAGE);
+    process.exit(command ? 0 : 2);
+  }
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      project: { type: "string", default: process.cwd() },
+      reason: { type: "string" },
+      file: { type: "string" },
+      "expires-days": { type: "string" },
+      out: { type: "string" },
+      yes: { type: "boolean", default: false },
+      "to-file": { type: "boolean", default: false },
+      author: { type: "string" },
+      stdout: { type: "boolean", default: false },
+      json: { type: "boolean", default: false },
+      status: { type: "boolean", default: false },
+      insights: { type: "boolean", default: false },
+      search: { type: "string" },
+      export: { type: "string" },
+      import: { type: "string" },
+      add: { type: "string" },
+    },
+  });
+  const project = resolve(values.project as string);
+  const json = values.json as boolean;
+  // Read-only surfaces do not resurrect a forgotten store from old
+  // receipts; check, swarm, and explicit ingest do the backfill.
+  const storeExists = existsSync(join(project, ".reflex/memory/outcomes.jsonl"));
+  const store = MemoryStore.open(project, {
+    ingest: command !== "forget" && command !== "ingest" && storeExists,
+  });
+
+  switch (command) {
+    case "status": {
+      printStatus(store, json);
+      return;
+    }
+    case "list": {
+      printList(store, json);
+      return;
+    }
+    case "search": {
+      const query = (values.search ?? positionals[0] ?? "").toLowerCase();
+      const matches = store.outcomes.filter((record) =>
+        [record.rule, record.file, record.kind, record.reason ?? ""]
+          .join(" ")
+          .toLowerCase()
+          .includes(query),
+      );
+      if (json) console.log(JSON.stringify(matches, null, 2));
+      else if (matches.length === 0) console.log(`No outcomes match "${query}".`);
+      else {
+        for (const record of matches.slice(-50)) {
+          console.log(`${record.ts} ${record.kind} [${record.rule}] ${record.file}:${record.line}`);
+        }
+      }
+      return;
+    }
+    case "suppress": {
+      const target = positionals[0];
+      const reason = values.reason as string | undefined;
+      if (!target || !reason) {
+        console.error('Usage: reflex memory suppress <finding-id|rule> --reason "..."');
+        process.exit(2);
+      }
+      // A 16-hex target matching a current finding is a finding
+      // suppression; anything else is a rule suppression.
+      const sensed = senseProject(project);
+      const finding = sensed.findings.find((f) => f.id === target);
+      if (values["to-file"]) {
+        const expiresDays = values["expires-days"]
+          ? Number(values["expires-days"])
+          : undefined;
+        try {
+          const { created } = appendSuppressionToFile(store.suppressionsPath, {
+            targetType: finding ? "finding" : "rule",
+            target,
+            file: (values.file as string | undefined) ?? finding?.file,
+            reason,
+            expires:
+              expiresDays !== undefined
+                ? new Date(Date.now() + expiresDays * 86_400_000).toISOString().slice(0, 10)
+                : undefined,
+            author: values.author as string | undefined,
+          });
+          store.loadSuppressionsFile();
+          store.refreshDigest();
+          console.log(
+            `${created ? "Created" : "Appended to"} ${store.suppressionsPath}: ` +
+              `suppressed ${finding ? "finding" : "rule"} ${target} [file]: ${reason}`,
+          );
+        } catch (error) {
+          console.error(error instanceof Error ? error.message : String(error));
+          process.exit(1);
+        }
+        return;
+      }
+      const suppression = store.suppress({
+        targetType: finding ? "finding" : "rule",
+        target,
+        file: (values.file as string | undefined) ?? finding?.file,
+        category: finding?.category as Category | undefined,
+        severity: finding?.severity as Severity | undefined,
+        reason,
+        expiresDays: values["expires-days"] ? Number(values["expires-days"]) : undefined,
+      });
+      console.log(
+        `Suppressed ${suppression.targetType} ${suppression.target}` +
+          (suppression.file ? ` in ${suppression.file}` : "") +
+          `: ${suppression.reason}` +
+          (suppression.expiresAt ? ` (expires ${suppression.expiresAt})` : ""),
+      );
+      return;
+    }
+    case "unsuppress": {
+      const target = positionals[0];
+      if (!target) {
+        console.error("Usage: reflex memory unsuppress <finding-id|rule|suppression-id>");
+        process.exit(2);
+      }
+      const changed = store.unsuppress(target);
+      const inFile = store.fileSuppressions.some(
+        (s) => s.target === target || s.id === target,
+      );
+      console.log(
+        changed > 0
+          ? `Removed ${changed} suppression(s) for ${target}.`
+          : inFile
+            ? `${target} is suppressed in ${store.suppressionsPath} [file]; ` +
+              "remove that entry to unsuppress it."
+            : `No active suppression matches ${target}.`,
+      );
+      if (changed === 0) process.exit(1);
+      return;
+    }
+    case "decline": {
+      const target = positionals[0];
+      if (!target) {
+        console.error("Usage: reflex memory decline <finding-id> [--reason \"...\"]");
+        process.exit(2);
+      }
+      const sensed = senseProject(project);
+      const finding = sensed.findings.find((f) => f.id === target);
+      if (!finding) {
+        console.error(`No current finding with id ${target} in ${project}.`);
+        process.exit(1);
+      }
+      store.decline(finding, (values.reason as string | undefined) ?? "Declined by user");
+      console.log(
+        `Recorded user decline for [${finding.rule}] ${finding.file}:${finding.line}. ` +
+          `Repeated declines can auto-suppress at threshold ${store.config.autoSuppressThreshold}` +
+          (finding.category === "security" && finding.severity === "critical"
+            ? " (never for critical security findings)"
+            : "") +
+          ".",
+      );
+      return;
+    }
+    case "digest": {
+      if (!store.enabled) {
+        console.error("Memory is disabled; no digest to generate.");
+        process.exit(1);
+      }
+      if (values.stdout) {
+        process.stdout.write(store.renderDigest());
+        return;
+      }
+      if (!store.refreshDigest(true)) {
+        console.error(store.digestWarning ?? "Could not write memory digest.");
+        process.exit(1);
+      }
+      console.log(`Wrote memory digest to ${store.digestPath}.`);
+      return;
+    }
+    case "ingest": {
+      const result = store.ingestReceipts();
+      console.log(
+        `Ingested ${result.ingested} receipt(s), ${result.outcomes} outcome(s)` +
+          (result.corrupt > 0 ? `, ${result.corrupt} corrupt receipt file(s) skipped` : "") +
+          ".",
+      );
+      return;
+    }
+    case "export":
+    case "export-legacy": {
+      const data = JSON.stringify(store.exportData(), null, 2);
+      const out = (values.out as string | undefined) ?? (values.export as string | undefined) ?? positionals[0];
+      if (out) {
+        writeFileSync(resolve(out), `${data}\n`);
+        console.log(`Exported memory to ${resolve(out)}.`);
+      } else {
+        console.log(data);
+      }
+      return;
+    }
+    case "import":
+    case "import-legacy": {
+      const file = (values.import as string | undefined) ?? positionals[0];
+      if (!file) {
+        console.error("Usage: reflex memory import <file>");
+        process.exit(2);
+      }
+      const parsed = JSON.parse(readFileSync(resolve(file), "utf-8"));
+      const result = store.importData(parsed);
+      console.log(
+        `Imported ${result.outcomes} outcome(s) and ${result.suppressions} suppression(s).`,
+      );
+      return;
+    }
+    case "forget": {
+      if (!values.yes) {
+        console.error(
+          `Refusing to delete ${store.dir} without --yes. ` +
+            "Run: reflex memory forget --yes",
+        );
+        process.exit(2);
+      }
+      store.forget();
+      console.log(
+        `Deleted memory store at ${store.dir} (including the generated MEMORY.md digest). ` +
+          `${store.suppressionsPath} is a human-owned project file and was kept.`,
+      );
+      return;
+    }
+    default: {
+      console.error(`Unknown memory command: ${command}\n\n${MEMORY_USAGE}`);
+      process.exit(2);
+    }
+  }
+}
+
+if (import.meta.main) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  });
+}

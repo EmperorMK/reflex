@@ -1,21 +1,30 @@
 # Reflex PR Webhook (local)
 
-Automated PR reviewability checks that run entirely on your own machine.
+Automated PR checks that run entirely on your own machine.
 There is no hosted Reflex service and no third-party space in the loop.
 The server is plain Bun (`Bun.serve`), with no framework and no extra
 dependencies.
 
 ## What it computes
 
-A deterministic score from real pull request data only:
+With a GitHub token configured, the Phase 1 sensing engine runs over
+the PR's changed lines (the patch text from the GitHub API, at real
+new-file line numbers) and the comment reports real findings:
+severity table, top findings with file:line, suppressed count, and
+the score with its formula. Line detectors only; type errors and
+dependency risk need a checkout and are labelled unmeasured.
 
-- PR size (changed files) and line churn (additions and deletions)
-- Whether the PR has a substantive description
-- With a GitHub token: the real PR file list, for test files touched,
-  docs touched, and config or CI files touched
+Without a token, it falls back to deterministic payload-only
+reviewability signals (PR size, churn, description), labelled as
+such in the comment. Same payload in, same output. No invented
+metrics, and the webhook only comments: it never patches or applies.
 
-These are reviewability signals, not a full code analysis, and the comment
-says so. Same payload in, same score out. No invented metrics.
+The comment carries an embedded marker, so each new push updates
+the previous Reflex comment instead of posting another one.
+
+Set `REFLEX_MEMORY_PROJECT` to a local checkout to apply that
+project's outcome-memory suppressions read-only; PR outcomes are
+never recorded into it.
 
 ## Run it locally
 
@@ -37,8 +46,9 @@ Check it is up:
 curl http://127.0.0.1:8787/health
 ```
 
-Optional, to post the scorecard as a PR comment and use file-level
-signals, set a token that stays in your local environment:
+Optional, to fetch changed files, run findings over them, and post
+or update the PR comment, set a token that stays in your local
+environment:
 
 ```bash
 export REFLEX_GITHUB_TOKEN="your-token"
@@ -69,22 +79,33 @@ isn't one.
 
 ## Comment format
 
+With a token (findings over changed lines):
+
 ```markdown
 ## Reflex PR check (local)
 
-**Score: 82/100**
+**Findings score: 61/100** over 3 scanned file(s)
 
-Payload-only analysis, computed locally from PR size, churn, and
-description. Set REFLEX_GITHUB_TOKEN on your local server for file-level
-signals. These are reviewability signals, not a full code analysis.
+Score formula: max(0, 100 - deductions), weights critical 25,
+high 10, medium 4, low 1, per-category cap 40, measured
+categories only...
 
-| Signal | Value | Score |
-|--------|-------|-------|
-| PR size | 4 changed files | 100 |
-| Line churn | +120 / -30 | 100 |
-| Description | title and body present | 100 |
+| Severity | Count |
+|----------|-------|
+| critical | 1 |
+| high | 1 |
+| medium | 0 |
+| low | 0 |
+
+### Top findings
+
+- [critical] `hardcoded-secret` src/config.ts:11: ...
 ```
+
+Without a token the comment is the payload-only reviewability
+scorecard and says so.
 
 ---
 
-_Powered by [Reflex](https://github.com/EmperorMK/reflex), running locally._
+_Analyzed locally by [Reflex](https://github.com/EmperorMK/reflex).
+Comment only: Reflex never patches from a webhook._

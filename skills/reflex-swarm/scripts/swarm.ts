@@ -58,6 +58,8 @@ Options:
   --metric <name>            Allowlisted verification metric, repeatable
                              (bun-test, typecheck)
   --artifact-dir <dir>       Receipt directory (default <project>/.reflex)
+  --no-memory                Disable outcome memory (Phase 3 behavior)
+  --no-suppress              Route suppressed findings too
   -h, --help                 Show this help
 
 Exit codes: 0 run completed with every executed agent verified (or
@@ -95,6 +97,8 @@ export interface SwarmCliValues {
   "review-llm"?: boolean;
   metric?: string[];
   "artifact-dir"?: string;
+  "no-memory"?: boolean;
+  "no-suppress"?: boolean;
   help?: boolean;
   [key: string]: unknown;
 }
@@ -171,6 +175,8 @@ export async function runSwarmCli(values: SwarmCliValues): Promise<number> {
     codemodsOnly,
     verifyMetrics: values.metric && values.metric.length > 0 ? values.metric : undefined,
     artifactDir: values["artifact-dir"] ? resolve(values["artifact-dir"]) : undefined,
+    noMemory: values["no-memory"] === true,
+    noSuppress: values["no-suppress"] === true,
     defaultModel: provider.model,
     providerLabel: provider.provider,
     llmForRole: codemodsOnly
@@ -223,6 +229,20 @@ export async function runSwarmCli(values: SwarmCliValues): Promise<number> {
         console.log(`  governor ${decision.decision} ${decision.subject}: ${decision.reason}`);
       }
     }
+    if (
+      receipt.memory.enabled &&
+      (receipt.memory.suppressed > 0 ||
+        receipt.memory.historyInformed ||
+        receipt.memory.suppressionFileErrors > 0)
+    ) {
+      console.log(
+        `  Memory: ${receipt.memory.suppressed} suppressed finding(s)` +
+          (receipt.memory.historyInformed ? ", ranking history-informed" : "") +
+          (receipt.memory.suppressionFileErrors > 0
+            ? `, ${receipt.memory.suppressionFileErrors} suppressions.md parse error(s), entries not applied`
+            : ""),
+      );
+    }
     console.log(`  Receipt: ${receipt.receiptPath}`);
     console.log(`  Summary: ${receipt.summaryPath}`);
     console.log("");
@@ -256,6 +276,8 @@ async function main(): Promise<void> {
         "review-llm": { type: "boolean", default: false },
         metric: { type: "string", multiple: true },
         "artifact-dir": { type: "string" },
+        "no-memory": { type: "boolean", default: false },
+        "no-suppress": { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
       strict: true,

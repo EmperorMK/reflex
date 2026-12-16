@@ -30,6 +30,8 @@ export interface AttemptRecord {
   findingsBefore: number;
   findingsAfter: number | null;
   targetedResolved: number;
+  /** Targeted rule|file groups resolved by this attempt (Phase 4). */
+  resolvedKeys?: string[];
   newCriticalHigh: number;
   /** Reviewer verdict when a reviewer ran on this attempt (Phase 3). */
   review?: ReviewVerdict;
@@ -124,4 +126,13 @@ export interface PatchOptions {
   contextBudgetChars?: number;
   /** Prompt excerpts are windows around finding lines, line-numbered. */
   excerptAroundFindings?: boolean;
+  /** Bounded, redacted outcome-history digest for the prompt (Phase 4). */
+  historyDigest?: string;
+  /**
+   * Record outcomes into project memory at finish (Phase 4).
+   * Default true; the swarm disables it and records serially itself.
+   */
+  recordMemory?: boolean;
+  /** Memory config overrides, mainly for tests and --no-memory. */
+  memoryConfig?: import("../memory/types.ts").MemoryConfigOverrides;
 }

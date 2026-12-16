@@ -1,6 +1,6 @@
 ---
 name: reflex-swarm
-description: Phase 3 swarm orchestration. Specialist agents per finding category (security, correctness, dependencies, reliability, tests, maintainability) under one governor policy, executing only through the Phase 2 verified patch loop, with deterministic reviewer checks and a swarm receipt in .reflex/. Propose-only by default. Local Ollama by default.
+description: Phase 3 swarm orchestration with Phase 4 outcome memory. Specialist agents per finding category (security, correctness, dependencies, reliability, tests, maintainability) under one governor policy, executing only through the Phase 2 verified patch loop, with deterministic reviewer checks and a swarm receipt in .reflex/. Propose-only by default. Local Ollama by default.
 ---
 
 # Reflex Swarm
@@ -21,6 +21,9 @@ reflex swarm ./my-app --category security --max-agents 2 --budget 4
 
 # Mechanical codemods only, no model needed
 reflex swarm ./my-app --codemods-only
+
+# Phase 3 behavior, no outcome memory
+reflex swarm ./my-app --no-memory
 
 # Apply verified proposals (critical/high also need the second flag)
 reflex swarm ./my-app --apply
@@ -55,7 +58,14 @@ reflex swarm ./my-app --apply --allow-critical-apply
    dangerous additions), plus optional fail-closed LLM review
    (`--review-llm`). A veto rejects with recorded reasons. No
    consensus scores.
-6. **Receipt**: one `.reflex/swarm-<id>.json` plus markdown summary:
+6. **Memory (Phase 4)**: suppressed findings are excluded from
+   routing and counted in the receipt with reasons; ranking adds a
+   bounded history adjustment (severity still dominates); each
+   specialist prompt carries a redacted history digest inside its
+   context budget. Outcomes are recorded serially after the run.
+   `--no-memory` reproduces Phase 3 routing exactly;
+   `--no-suppress` routes suppressed findings too.
+7. **Receipt**: one `.reflex/swarm-<id>.json` plus markdown summary:
    routing plan, governor log, per-agent outcomes with model or
    codemod source, totals, secret-redacted. Per-agent patch
    receipts land alongside it.
@@ -65,6 +75,7 @@ nothing to do, or policy skips only), 1 an agent was rejected,
 vetoed, in conflict, or skipped because its LLM was unavailable or
 failed, 2 usage error.
 
-Not yet true: no outcome learning or memory (Phase 4). LLM
+Not true: no cross-project learning and no CVE database. LLM
 specialists need a reachable model (local Ollama by default); the
-codemod path works with no model at all.
+codemod path works with no model at all. The webhook never runs
+the swarm; it only comments.
