@@ -59,7 +59,7 @@ Options:
   -h, --help             Show this help
 
 Process:
-  1. Introspect - Read-only scorecard (unmeasured metrics excluded)
+  1. Introspect - Deterministic findings (unmeasured categories listed)
   2. Prescribe - Select a playbook prescription
   3. Evolve - Dry-run proposal by default; writes only with --apply
   4. Verify - Re-introspect after an applied cycle
@@ -162,11 +162,16 @@ while (cycleCount < maxCycles && improved) {
     break;
   }
   
-  let prescription: { id: string; playbook: string; playbookName: string; autoApprove?: boolean; goal: string; targetFiles?: string[] };
+  let prescription: { id: string; playbook: string; playbookName: string; autoApprove?: boolean; goal: string; targetFiles?: string[]; prescription?: null };
   try {
     prescription = JSON.parse(prescribeResult.stdout);
   } catch {
     console.error("Failed to parse prescribe output");
+    break;
+  }
+  if (!prescription.id) {
+    console.log("\nNo actionable findings. Nothing to prescribe. Stopping.");
+    improved = false;
     break;
   }
   

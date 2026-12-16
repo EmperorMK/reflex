@@ -1,54 +1,42 @@
 ---
 name: reflex-introspect
-description: Self-diagnostic code quality scorecard across 7 system metrics. Measures type safety, test coverage, complexity, security, dependencies, and more. Outputs composite health score 0-100.
+description: Deterministic local sensing. Structured findings across security, correctness, reliability, maintainability, dependencies, and tests, with measured and unmeasured categories listed honestly.
 ---
 
-# Reflex Introspect
+# Reflex Introspect / Check
 
-Your code's pulse check.
-
-Runs comprehensive health diagnostics across 7 metrics and outputs a composite scorecard. Identifies the weakest area needing attention.
+Read-only, offline, deterministic. Target code is never executed; the
+only subprocess is `tsc --noEmit` when the target has a tsconfig and
+typescript is available locally, with a secret-scrubbed environment.
 
 ## Usage
 
 ```bash
-# Full introspection
-bun reflex introspect --project ./my-app
-
-# Specific metric
-bun reflex introspect --metric typeSafety --project ./my-app
-
-# JSON output for scripting
-bun reflex introspect --json > scorecard.json
+reflex check ./my-app              # gate: exit 1 on critical/high findings
+reflex check ./my-app --json       # { findings, summary, measured, unmeasured, score }
+reflex introspect --project ./my-app
+reflex introspect --category security --project ./my-app
+reflex introspect --json > scorecard.json
 ```
 
-## 7 Health Metrics
+Exit codes: check/security 0 ok, 1 critical/high findings, 2 usage
+error. Introspect is the report surface: 0 unless usage error.
 
-| Metric | What It Measures | Target |
-|--------|------------------|--------|
-| Type Safety | TypeScript strict compliance | 90% |
-| Test Coverage | Line/branch coverage | 80% |
-| Code Complexity | Cyclomatic complexity | ≤15 |
-| Security Vulnerabilities | Known CVEs in deps | 0 |
-| Dependency Health | Outdated/vulnerable packages | 100% |
-| Code Consistency | Lint violations, formatting | 95% |
-| Build Performance | Build time, bundle size | Stable |
+## Categories and detectors
 
-## Output
+| Category | Detectors |
+|----------|-----------|
+| security | Secrets (redacted evidence), dangerous code patterns |
+| correctness | TypeScript compiler diagnostics, strict-mode signals, any-density heuristic |
+| reliability | Empty catch blocks, branch-density heuristic |
+| maintainability | TODO/FIXME/HACK markers, long files, deep nesting heuristic |
+| dependencies | Offline risk only: lockfile, unpinned ranges, remote URLs, install scripts |
+| tests | Untested source files by name pairing, empty test files, skipped tests |
 
-```
-╔════════════════════════════════════════════════════════╗
-║  REFLEX INTROSPECTION SCORECARD                         ║
-╠════════════════════════════════════════════════════════╣
-║  ✅ typeSafety         92% → score:100%                 ║
-║  ⚠️  testCoverage      45% → score: 56%                 ║
-║  ✅ codeComplexity     12  → score:100%                 ║
-║  ✅ securityVulns       0  → score:100%                 ║
-║  ⚠️  dependencyHealth  67% → score: 74%                 ║
-║  ✅ codeConsistency    98% → score:100%                 ║
-║  ✅ buildPerformance   2.1s → score:100%                ║
-╠════════════════════════════════════════════════════════╣
-║  COMPOSITE HEALTH: 76/100                               ║
-║  Weakest: testCoverage                                  ║
-╚════════════════════════════════════════════════════════╝
-```
+## Scoring
+
+Score is 100 minus capped severity deductions (critical 25, high 10,
+medium 4, low 1, info 0; per-category cap 40), over measured
+categories only. Unmeasured categories are listed with reasons. No
+CVE database, no runtime analysis, no lint or coverage execution:
+those are reported unmeasured, never invented.

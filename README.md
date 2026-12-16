@@ -6,7 +6,7 @@
 
 **Your code's reflex. Quality on automatic.**
 
-Reflex is a fully local coding agent swarm in progress: it will catch code errors and vulnerabilities and patch them automatically, on your machine, with local models by default. Phase 0 (foundations and safety gates) is in place: read-only analysis, dry-run proposals by default, explicit approval to write, and no shell commands from prescription or program files. Real detector-based sensing and the verified patch loop are the next phases.
+Reflex is a fully local coding agent swarm in progress: it will catch code errors and vulnerabilities and patch them automatically, on your machine, with local models by default. Phase 0 (foundations and safety gates) and Phase 1 (real sensing) are in place: deterministic local detectors produce structured findings, analysis is read-only, proposals are dry-run by default, writing requires explicit approval, and no shell commands come from prescription or program files. The verified patch loop and swarm orchestration are the next phases.
 
 Your code fixes itself on reflex.
 
@@ -226,7 +226,7 @@ The CLI is fully available. Use it for:
 ### Quick Commands
 
 ```bash
-reflex check [path]              # Quick health check
+reflex check [path]              # Findings gate (exit 1 on critical/high)
 reflex fix [path]                # Report issues (report-only)
 reflex ask "your question"       # Natural language Q&A
 ```
@@ -249,22 +249,81 @@ reflex ask "your question"       # Natural language Q&A
 ### The Reflex Loop
 
 ```
-INTROSPECT -> PRESCRIBE -> EVOLVE (proposal) -> VERIFY -> (repeat)
+CHECK (findings) -> PRESCRIBE -> EVOLVE (proposal) -> VERIFY -> (repeat)
 ```
 
-1. **Introspect** - Read-only scorecard over 7 metrics. Metrics that would require executing target code (security audit, build) are reported unmeasured and excluded from the composite, never invented.
-2. **Prescribe** - Maps the weakest measured metric to one of 14 playbooks (A to N) and generates a prescription. Prescriptions carry no shell commands.
+1. **Check / Introspect** - Deterministic local detectors produce structured findings. No LLM is needed for sensing, target code is never executed, and anything not measured is listed with a reason instead of being invented.
+2. **Prescribe** - Consumes findings in severity order and generates a prescription targeting the real files named by the top findings, capped at 5 files. Prescriptions carry no shell commands and grant no approval.
 3. **Evolve** - Dry-run by default: validates the prescription, reads the real target files, and writes a proposal artifact. Writing requires the explicit `--apply` flag; `autoApprove` inside a prescription grants nothing.
 4. **Verify** - Allowlisted metric checks only (`bun-test`, `typecheck`), backups preserved under `.reflex-backup/`, regression restores from backup.
 
-### Safety Rules (Phase 0)
+### Detectors (Phase 1)
+
+All detectors are deterministic, read-only, offline, and contained to the project root. They respect basic `.gitignore` patterns, skip `node_modules`, `.git`, `dist`, `build`, `vendor`, and similar directories, and cap scanned files (2000) and file size (512 KB). Findings in test and fixture files are downgraded in severity, not hidden.
+
+| Detector | Category | What it finds |
+|----------|----------|---------------|
+| Secrets | security | Private keys, AWS/GitHub/Slack tokens, bearer tokens, URL credentials, hardcoded fallback secrets, generic secret assignments, secrets in env files. Evidence is redacted to at most 4 characters. |
+| Dangerous patterns | security | `eval`, Function constructor, shell-enabled or interpolated child processes, `innerHTML` sinks, SQL string concatenation, `Math.random` in security contexts, disabled TLS verification, prototype pollution sinks. |
+| TypeScript | correctness | Real `tsc --noEmit` diagnostics when the target has a tsconfig and typescript is available locally; strict-mode and missing-tsconfig signals. Otherwise correctness is reported unmeasured. |
+| Dependencies | dependencies | Offline risk only: missing lockfile, unpinned (`*`/`latest`) ranges, git/http/local dependency URLs, install lifecycle scripts, invalid package.json. |
+| Test signals | tests | Source files without a matching test file (name-pairing heuristic), empty test files, skipped tests. |
+| Markers and heuristics | maintainability, reliability, correctness | TODO/FIXME/HACK markers, empty catch blocks, long files, branch density, deep nesting, explicit `any` density. Heuristics are labelled as heuristics with low or medium confidence. |
+
+### Finding format
+
+Every finding, in human and JSON output alike, has one shape:
+
+```json
+{
+  "id": "stable hash of rule, file, line, column",
+  "rule": "dangerous-eval",
+  "category": "security",
+  "severity": "critical",
+  "file": "src/run.ts",
+  "line": 12,
+  "column": 3,
+  "message": "eval() executes dynamically built code",
+  "evidence": "short snippet, secrets redacted",
+  "confidence": "high",
+  "source": "dangerous-patterns",
+  "fixHint": "Remove eval. Parse data with JSON.parse or a real parser instead."
+}
+```
+
+Categories: `security`, `correctness`, `reliability`, `maintainability`, `dependencies`, `tests`. Severities: `critical`, `high`, `medium`, `low`, `info`.
+
+`reflex check --json` emits `{ findings, summary, measured, unmeasured, score }` plus compatibility fields. The same project content always produces byte-identical findings and score: findings are sorted deterministically and carry no timestamps.
+
+### Scoring
+
+```
+score = max(0, 100 - totalDeduction)
+totalDeduction = sum over measured categories of min(categoryDeduction, 40)
+categoryDeduction = sum of severity weights in that category
+weights: critical 25, high 10, medium 4, low 1, info 0
+```
+
+Unmeasured categories are excluded and listed with reasons. If nothing was measured, the score is `null`, never a default number.
+
+### Exit codes
+
+`reflex check` and `reflex security` are gates: exit `0` when there are no critical or high findings, `1` when there are, and `2` for usage errors. `reflex introspect` is the report surface and exits `0` unless there is a usage error.
+
+### What is not measured yet
+
+- No CVE database is consulted, so known-vulnerability coverage for dependencies is unmeasured. Dependency findings cover only offline-observable risk.
+- No runtime or dynamic analysis: target code, build scripts, audit tooling, and tests are never executed during sensing. The only subprocess is `tsc --noEmit` when available, with a secret-scrubbed environment.
+- No lint execution, no coverage measurement, no build performance. Those categories do not appear as invented numbers.
+
+### Safety Rules (Phase 0, still in force)
 
 1. **Dry-run by default** - `fix` is report-only, `evolve` and `loop` propose, `--apply` writes
 2. **Blast radius limit** - Max 5 files per cycle by default
 3. **Path containment** - Writes only inside the project, only to prescribed files
 4. **No shell from data** - Commands run as argument arrays; metric commands come from a fixed allowlist, never from JSON or markdown
-5. **Read-only analysis** - Target build, audit, and test scripts are never executed during introspection; clones land in fresh temp directories
-6. **Secrets stay out** - Commands against a target project run with a scrubbed environment
+5. **Read-only analysis** - Target build, audit, and test scripts are never executed during sensing; clones land in fresh temp directories
+6. **Secrets stay out** - Commands against a target project run with a scrubbed environment, and finding evidence redacts secret values
 
 ---
 
@@ -318,9 +377,9 @@ reflex llm --config               # Show LLM configuration
 reflex llm --test                 # Test LLM connection
 
 # === ANALYSIS ===
-reflex check [path]               # Quick health check
+reflex check [path]               # Findings gate (exit 1 on critical/high)
 reflex introspect [options]       # Detailed analysis
-reflex security [options]         # Vulnerability scan
+reflex security [options]         # Security findings (exit 1 on critical/high)
 reflex risk --pr 42               # Calculate PR risk
 
 # === FIXES ===
@@ -424,8 +483,10 @@ Reflex is built as modular skills that run locally with Bun:
 
 | Skill | Purpose |
 |-------|---------|
-| `reflex-introspect` | Diagnostic scorecard |
-| `reflex-prescribe` | Prescription engine |
+| `reflex-introspect` | Deterministic findings (check/introspect) |
+| `reflex-security` | Security-category findings view |
+| `reflex-core` | Shared safety, config, findings, and sensing engine |
+| `reflex-prescribe` | Prescription from findings |
 | `reflex-evolve` | Evolution executor |
 | `reflex-loop` | Single-metric optimization |
 | `reflex-interview` | Socratic requirements |
@@ -470,30 +531,30 @@ reflex unstuck --persona structurer
 ## Example Output
 
 ```
-$ reflex introspect --project ./my-app
+$ reflex check ./my-app
 
-Analyzing project: /home/user/my-app
-
-==========================================================
-  REFLEX INTROSPECTION SCORECARD
-==========================================================
-  [OK]   Type Integrity       96% → score: 100%
-  [WARN] Test Breadth         52% → score: 61%
-  [WARN] Test Depth           38% → score: 51%
-  [OK]   Cyclomatic Load       6 → score: 100%
-  [OK]   Coupling Factor      28% → score: 100%
-  [OK]   Vulnerability Score   0 → score: 100%
-  [OK]   Dependency Freshness 94% → score: 100%
-  [OK]   Lint Hygiene         99% → score: 100%
-  [WARN] Documentation Ratio  62% → score: 78%
-  [OK]   Build Efficiency     1.8s → score: 100%
-----------------------------------------------------------
-  COMPOSITE HEALTH: 89/100
-  WEAKEST: Test Depth (needs attention)
-==========================================================
-
-Recommendation: Run 'reflex prescribe' to generate improvement plan
+========================================
+  REFLEX CHECK
+========================================
+  Findings: 3 (critical 1, high 1, medium 0, low 1, info 0)
+  Scanned files: 42
+  Score: 61/100
+  Measured: security, correctness, reliability, maintainability, dependencies, tests
+  Unmeasured: dependencies (cve-database): No offline CVE database; known-vulnerability coverage is not measured
+----------------------------------------
+  CRITICAL (1)
+    [dangerous-eval] src/run.ts:12 (security, confidence high)
+      eval() executes dynamically built code
+  HIGH (1)
+    [dependencies-unpinned-range] package.json:14 (dependencies, confidence high)
+      dependencies entry left uses an unpinned range (latest): any future version can land without review
+  LOW (1)
+    [tests-untested-file] src/util.ts:1 (tests, confidence medium)
+      Heuristic: no test file with a matching name for this source file
+========================================
 ```
+
+Exit code is 1 here, because critical and high findings exist. Add `--json` for machine-readable findings, `--verbose` for fix hints.
 
 ---
 
@@ -503,7 +564,7 @@ Recommendation: Run 'reflex prescribe' to generate improvement plan
 ┌─────────────────────────────────────────────────────────────┐
 │                      DEVELOPER                               │
 │   • Approves critical playbooks                             │
-│   • Receives scorecard reports                              │
+│   • Receives findings reports                               │
 │   • Can override governor                                   │
 └────────────────────────────┬────────────────────────────────┘
                              │
@@ -513,7 +574,7 @@ Recommendation: Run 'reflex prescribe' to generate improvement plan
   │ INTROSPECT  │────▶│  PRESCRIBE  │────▶│   EVOLVE    │
   │ (diagnose)  │     │   (plan)    │     │  (execute)  │
   │             │     │             │     │             │
-  │ 7 metrics   │     │ 14 playbooks│     │ proposals   │
+  │  findings   │     │ 12 playbooks│     │ proposals   │
   │ Score 0-100 │     │ Governor    │     │ Pre/post    │
   └─────────────┘     └─────────────┘     └─────────────┘
          │                   │                   │

@@ -1,65 +1,37 @@
 ---
 name: reflex-prescribe
-description: Auto-generates improvement prescriptions from introspect scorecard. Maps weakest metric to one of 14 playbooks. Governor safety gate for high-risk changes.
+description: Generates a prescription from Phase 1 findings, severity-ordered, targeting the real files named by top findings. Prescriptions carry no shell commands and grant no approval.
 ---
 
 # Reflex Prescribe
 
-Your code's immune response.
-
-Takes the introspection scorecard and generates a targeted improvement prescription. Maps the weakest metric to a proven playbook and outputs an executable seed spec.
+Consumes findings from `reflex check --json` / `reflex introspect
+--json`, or senses a project directly with `--project`.
 
 ## Usage
 
 ```bash
-# From introspection output
-bun reflex introspect --json > scorecard.json
-bun reflex prescribe --scorecard scorecard.json
-
-# List available playbooks
-bun reflex prescribe --list-playbooks
+reflex introspect --json > scorecard.json
+reflex prescribe --scorecard scorecard.json
+reflex prescribe --project ./my-app --json
+reflex prescribe --list-playbooks
 ```
 
-## Output
+## Behavior
 
-```
-╔════════════════════════════════════════════════════════╗
-║  REFLEX PRESCRIPTION                                    ║
-╠════════════════════════════════════════════════════════╣
-║  Target: testCoverage (45% → 80%)                      ║
-║  Playbook: C (Test Coverage Expansion)                  ║
-║  Severity: WARNING                                      ║
-║  Approval: Not required                                 ║
-╠════════════════════════════════════════════════════════╣
-║  SEED SPECIFICATION                                     ║
-║  ───────────────────────────────────────────────────    ║
-║  goal: "Increase test coverage to 80%"                  ║
-║  target_files: ["src/**/*.ts"]                          ║
-║  constraints:                                           ║
-║    - No changes to production logic                     ║
-║    - Use existing test patterns                         ║
-║    - Focus on uncovered branches first                  ║
-║  metric_command: "bun reflex introspect --metric"       ║
-╚════════════════════════════════════════════════════════╝
-```
+- Findings are consumed in severity order; info findings do not
+  trigger a prescription.
+- Target files are the real files named by the top findings, capped
+  at the blast-radius limit of 5.
+- The prescription embeds the targeted findings with rule, file,
+  line, evidence, and fix hints for the evolve proposal step.
+- `autoApprove` is always false and grants nothing. Evolve is
+  dry-run by default; `--apply` is the only approval.
+- No actionable findings means no prescription, exit 0.
 
-## 14 Playbooks
+## Playbooks
 
-| ID | Playbook | Metric | Auto-Approve |
-|----|----------|--------|--------------|
-| A | Type Coverage Expansion | typeSafety | Yes |
-| B | Strict Mode Migration | typeSafety | ⚠️ No |
-| C | Test Coverage Expansion | testCoverage | Yes |
-| D | Critical Path Testing | testCoverage | ⚠️ No |
-| E | Complexity Reduction | codeComplexity | Yes |
-| F | Architecture Refactor | codeComplexity | ⚠️ No |
-| G | Dependency Updates | dependencyHealth | Yes |
-| H | Major Version Migration | dependencyHealth | ⚠️ No |
-| I | Security Patch | securityVulns | Yes |
-| J | Security Overhaul | securityVulns | ⚠️ No |
-| K | Lint Rule Fixes | codeConsistency | Yes |
-| L | Formatter Migration | codeConsistency | ⚠️ No |
-| M | Build Optimization | buildPerformance | Yes |
-| N | Bundle Size Reduction | buildPerformance | ⚠️ No |
-
-⚠️ = Requires human approval (governor blocks autonomous execution)
+Twelve playbooks: a standard and an overhaul variant per category
+(correctness, tests, reliability, maintainability, dependencies,
+security). The playbook follows the top finding's category and
+severity.

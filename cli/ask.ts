@@ -187,36 +187,15 @@ const intents: IntentMatch[] = [
         return;
       }
       const scorecard = JSON.parse(result.stdout) as {
-        metrics: Array<{ name: string; value: number; score: number; measured: boolean }>;
+        findings: Array<{ rule: string; category: string; severity: string; file: string; line: number; message: string }>;
       };
-      
-      // Sort metrics by score (ascending)
-      const sortedMetrics = scorecard.metrics.filter((m) => m.measured).sort((a, b) => a.score - b.score);
-      
-      console.log("  Your weakest areas (best opportunities for improvement):\n");
-      
-      sortedMetrics.slice(0, 3).forEach((metric, i) => {
-        const icon = metric.score < 50 ? "🔴" : metric.score < 75 ? "🟡" : "🟢";
-        console.log(`  ${i + 1}. ${icon} ${metric.name}: ${metric.value} -> score: ${metric.score}%`);
-        
-        // Add recommendation
-        const recommendations: Record<string, string> = {
-          "Type Integrity": "     → Add type annotations, enable strict mode",
-          "Test Breadth": "     → Add more tests, especially for untested files",
-          "Test Depth": "     → Test edge cases and error paths",
-          "Cyclomatic Load": "     → Break down complex functions",
-          "Coupling Factor": "     → Separate concerns, add interfaces",
-          "securityVulns": "     -> Review dependency updates deliberately, with tests",
-          "Dependency Freshness": "     → Update outdated packages",
-          "Lint Hygiene": "     → Run linter with --fix flag",
-          "Documentation Ratio": "     → Add JSDoc to public functions",
-          "Build Efficiency": "     → Optimize build config, check bundle size",
-        };
-        
-        console.log(recommendations[metric.name] || "     → Focus on improving this metric");
-        console.log();
+      const top = scorecard.findings.filter((f) => f.severity !== "info").slice(0, 5);
+      console.log("  Your top findings (severity order):\n");
+      if (top.length === 0) console.log("  No actionable findings from measured detectors.");
+      top.forEach((finding, i) => {
+        console.log(`  ${i + 1}. [${finding.severity}] ${finding.rule} at ${finding.file}:${finding.line}`);
+        console.log(`     ${finding.message}\n`);
       });
-      
       console.log("\n  Want to fix these? Run: reflex fix\n");
     },
     matches: (q: string) => 

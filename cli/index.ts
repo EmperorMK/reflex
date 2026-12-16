@@ -60,12 +60,12 @@ Usage:
   reflex <command> [options]
 
 Commands:
-  check          Analyze code health (alias for introspect)
+  check          Deterministic findings gate (exit 1 on critical/high)
   fix            Report issues and recommendations (report-only)
-  introspect     Read-only code health scorecard (unmeasured metrics excluded)
+  introspect     Read-only findings report (unmeasured categories listed)
   prescribe      Generate improvement prescription
   evolve         Execute prescription with LLM
-  security       Security vulnerability scan
+  security       Security findings (exit 1 on critical/high)
   plan           Generate improvement plan
   interview      Socratic requirements interview
   eval           Three-stage verification pipeline
@@ -89,7 +89,8 @@ Commands:
 
 Options:
   --project, -p   Target project directory or GitHub URL
-  --json          Output as JSON for scripting
+  --json          Output { findings, summary, measured, unmeasured, score }
+  --category      Limit check/introspect to one finding category
   --verbose       Show detailed output
   --dry-run       Generate but don't execute
   --help, -h      Show command-specific help
@@ -108,6 +109,8 @@ Examples:
   reflex unstuck --problem "I keep hitting the same error"
   reflex personas --list
   reflex wizard
+
+Exit codes for check/security: 0 ok, 1 critical/high findings, 2 usage error.
 
 Run 'reflex <command> --help' for command-specific options.
 `;
@@ -143,21 +146,25 @@ async function main() {
   if (!scriptPath) {
     console.error("Unknown command: " + command);
     console.log("\nAvailable commands:", Object.keys(COMMANDS).join(", "));
-    process.exit(1);
+    process.exit(2);
   }
 
   if (!existsSync(scriptPath)) {
     console.error("Script not found: " + scriptPath);
     console.log("\nMake sure you're running from the reflex directory.");
     console.log("Try: bun run cli/index.ts <command>");
-    process.exit(1);
+    process.exit(2);
   }
 
   // Handle bare arguments for check/introspect commands
   // If it's a GitHub URL or path without --project flag, add the flag
   let scriptArgs = args.slice(1);
-  if ((command === "check" || command === "introspect") && scriptArgs.length > 0 && !scriptArgs[0].startsWith("-")) {
+  if ((command === "check" || command === "introspect" || command === "security") && scriptArgs.length > 0 && !scriptArgs[0].startsWith("-")) {
     scriptArgs = ["--project", scriptArgs[0], ...scriptArgs.slice(1)];
+  }
+  // check is the gate surface: critical/high findings exit non-zero.
+  if (command === "check" && !scriptArgs.includes("--gate") && !scriptArgs.includes("--help") && !scriptArgs.includes("-h")) {
+    scriptArgs = [...scriptArgs, "--gate"];
   }
   
   // Dispatch as a subprocess: skill scripts guard their entry points

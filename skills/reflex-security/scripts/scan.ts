@@ -1,198 +1,97 @@
 #!/usr/bin/env bun
 /**
- * Reflex Security Scanner - Vulnerability detection
- * 
- * Detects: SQLi, XSS, RCE, secrets, SSRF, path traversal, XXE
+ * Reflex Security Scan - the security-category view of the Phase 1
+ * sensing engine. Same detectors, same Finding shape, same scoring
+ * as reflex check; this is not a separate regex pile.
+ *
+ * Exit codes: 0 = no critical/high security findings,
+ * 1 = critical/high security findings, 2 = usage error.
  */
 
 import { parseArgs } from "node:util";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { cloneGitHubRepo, isGitHubRef, type ClonedRepo } from "../../reflex-core/scripts/safety.ts";
+import { senseProject } from "../../reflex-core/scripts/sensing.ts";
+import { exitCodeForFindings, formatFindingsReport } from "../../reflex-core/scripts/findings.ts";
 
-const VULN_PATTERNS = [
-  {
-    id: "SQLI",
-    name: "SQL Injection",
-    cvss: 9.8,
-    severity: "critical",
-    patterns: [
-      /query\s*\(\s*["'`].*\$\{/,
-      /execute\s*\(\s*["'`].*\$\{/,
-      /\.raw\s*\(\s*["'`].*\$\{/,
-      /sql.*\+.*\+/i,
-    ],
-  },
-  {
-    id: "XSS",
-    name: "Cross-Site Scripting",
-    cvss: 6.1,
-    severity: "high",
-    patterns: [
-      /innerHTML\s*=\s*.*\$\{/,
-      /document\.write\s*\(\s*.*\$\{/,
-      /\.html\s*\(\s*.*\$\{/,
-    ],
-  },
-  {
-    id: "RCE",
-    name: "Remote Code Execution",
-    cvss: 10.0,
-    severity: "critical",
-    patterns: [
-      /eval\s*\(\s*.*\$\{/,
-      /exec\s*\(\s*.*\$\{/,
-      /spawn\s*\(\s*.*\$\{/,
-      /Function\s*\(\s*.*\$\{/,
-    ],
-  },
-  {
-    id: "SECRETS",
-    name: "Hardcoded Secrets",
-    cvss: 9.1,
-    severity: "high",
-    patterns: [
-      /api[_-]?key\s*=\s*["'][^"']+["']/i,
-      /secret\s*=\s*["'][^"']+["']/i,
-      /password\s*=\s*["'][^"']+["']/i,
-      /token\s*=\s*["'][^"']+["']/i,
-    ],
-  },
-  {
-    id: "SSRF",
-    name: "Server-Side Request Forgery",
-    cvss: 7.5,
-    severity: "high",
-    patterns: [
-      /fetch\s*\(\s*.*\$\{.*\)/,
-      /axios\.get\s*\(\s*.*\$\{/,
-      /request\s*\(\s*.*\$\{.*url/,
-    ],
-  },
-  {
-    id: "PATHTRAVERSAL",
-    name: "Path Traversal",
-    cvss: 7.5,
-    severity: "high",
-    patterns: [
-      /readFile\s*\(\s*.*\$\{/,
-      /readFileSync\s*\(\s*.*\$\{/,
-      /fs\.read\s*\(\s*.*\$\{/,
-    ],
-  },
-  {
-    id: "XXE",
-    name: "XML External Entity",
-    cvss: 9.8,
-    severity: "critical",
-    patterns: [
-      /parseXml\s*\(\s*.*\$\{/,
-      /DOMParser.*parseFromString/,
-      /libxmljs.*parse/,
-    ],
-  },
-];
-
-interface Finding {
-  file: string; line: number; id: string; name: string;
-  cvss: number; severity: string; code: string;
-}
-
-async function scanDirectory(dir: string): Promise<Finding[]> {
-  const findings: Finding[] = [];
-  
-  const glob = new Bun.Glob("**/*.{ts,tsx,js,jsx}");
-  
-  for await (const file of glob.scan(dir)) {
-    if (file.includes("node_modules") || file.includes(".git")) continue;
-    
-    const content = await Bun.file(`${dir}/${file}`).text();
-    const lines = content.split("\n");
-    
-    for (const vuln of VULN_PATTERNS) {
-      for (const pattern of vuln.patterns) {
-        lines.forEach((line, i) => {
-          if (pattern.test(line)) {
-            findings.push({
-              file: `${dir}/${file}`,
-              line: i + 1,
-              id: vuln.id,
-              name: vuln.name,
-              cvss: vuln.cvss,
-              severity: vuln.severity,
-              code: vuln.id === "SECRETS" ? "[redacted: possible secret]" : line.trim().slice(0, 80),
-            });
-          }
-        });
-      }
-    }
-  }
-  
-  return findings;
-}
-
-const { values } = parseArgs({
-  options: {
-    project: { type: "string", default: "." },
-    json: { type: "boolean", default: false },
-    verbose: { type: "boolean", default: false },
-    help: { type: "boolean", default: false },
-  },
-  strict: false,
-});
-
-if (values.help) {
-  console.log(`
-Reflex Security Scanner
+const HELP = `
+Reflex Security Scan - security findings from the local sensing engine
 
 Usage:
-  bun scan.ts [options]
+  reflex security [path] [options]
 
 Options:
-  --project <path>   Project directory (default: current)
-  --json             JSON output
-  --verbose          Show all findings
-  --help             Show this help
-`);
-  process.exit(0);
+  -p, --project <dir>   Target project directory, owner/repo, or GitHub URL
+  --json                Output { findings, summary, measured, unmeasured, score }
+  --verbose             Show all findings with fix hints
+  -h, --help            Show this help
+
+Exit codes: 0 ok, 1 critical/high security findings, 2 usage error.
+Detectors: secrets (redacted evidence), dangerous code patterns.
+No CVE database is consulted; dependency CVE coverage is unmeasured.
+`;
+
+function main(): void {
+  let values: Record<string, unknown>;
+  let positionals: string[];
+  try {
+    const parsed = parseArgs({
+      options: {
+        project: { type: "string", short: "p" },
+        json: { type: "boolean", default: false },
+        verbose: { type: "boolean", default: false },
+        help: { type: "boolean", short: "h", default: false },
+      },
+      allowPositionals: true,
+      strict: true,
+    });
+    values = parsed.values as Record<string, unknown>;
+    positionals = parsed.positionals;
+  } catch (error) {
+    console.error(`Usage error: ${(error as Error).message}`);
+    console.error(HELP);
+    process.exitCode = 2;
+    return;
+  }
+
+  if (values.help) {
+    console.log(HELP);
+    return;
+  }
+  if (positionals.length > 1) {
+    console.error("Usage error: expected at most one project path");
+    process.exitCode = 2;
+    return;
+  }
+
+  let projectArg = (values.project as string | undefined) ?? positionals[0] ?? process.cwd();
+  let cloned: ClonedRepo | null = null;
+  try {
+    if (isGitHubRef(projectArg)) {
+      if (!values.json) console.error(`Fetching ${projectArg} from GitHub (read-only clone)...`);
+      cloned = cloneGitHubRepo(projectArg);
+      projectArg = cloned.dir;
+    }
+    const projectPath = resolve(projectArg);
+    if (!existsSync(projectPath)) {
+      console.error(`Usage error: project not found: ${projectPath}`);
+      process.exitCode = 2;
+      return;
+    }
+    const result = senseProject(projectPath, { categories: ["security"] });
+    if (values.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(formatFindingsReport("REFLEX SECURITY SCAN", result, values.verbose as boolean));
+    }
+    process.exitCode = exitCodeForFindings(result.findings);
+  } catch (error) {
+    console.error((error as Error).message);
+    process.exitCode = 2;
+  } finally {
+    cloned?.cleanup();
+  }
 }
 
-const project = values.project as string;
-console.log(`Scanning project: ${project}\n`);
-
-const findings = await scanDirectory(project);
-
-if (values.json) {
-  console.log(JSON.stringify({ project, findings, total: findings.length }, null, 2));
-  process.exit(0);
-}
-
-// Group by severity
-const critical = findings.filter(f => f.severity === "critical");
-const high = findings.filter(f => f.severity === "high");
-const medium = findings.filter(f => f.severity === "medium");
-
-console.log("═ REFLEX SECURITY SCAN REPORT ═");
-console.log(`Project: ${project}`);
-console.log(`Total Findings: ${findings.length}\n`);
-
-if (critical.length > 0) {
-  console.log(`🔴 CRITICAL (${critical.length})`);
-  critical.forEach(f => {
-    console.log(`  [${f.id}] ${f.file}:${f.line}`);
-    console.log(`  CVSS: ${f.cvss} | ${f.name}`);
-    console.log(`  Code: ${f.code}\n`);
-  });
-}
-
-if (high.length > 0) {
-  console.log(`🟠 HIGH (${high.length})`);
-  high.slice(0, 5).forEach(f => {
-    console.log(`  [${f.id}] ${f.file}:${f.line}`);
-    console.log(`  CVSS: ${f.cvss} | ${f.name}\n`);
-  });
-}
-
-if (findings.length === 0) {
-  console.log("✅ No vulnerabilities found");
-}
-
-const securityScore = Math.max(0, 100 - (critical.length * 20) - (high.length * 10));
-console.log(`\nSecurity Score: ${securityScore}/100`);
+if (import.meta.main) main();

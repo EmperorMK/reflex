@@ -15,14 +15,7 @@ import { parseArgs } from "node:util";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { runBunScript } from "../../reflex-core/scripts/safety.ts";
-
-interface ScorecardMetric {
-  name: string;
-  value: number;
-  score: number;
-  measured: boolean;
-  details: string;
-}
+import { sortFindings, type Finding } from "../../reflex-core/scripts/findings.ts";
 
 export interface Recommendation {
   metric: string;
@@ -30,47 +23,17 @@ export interface Recommendation {
   advice: string;
 }
 
-export function recommendationsFor(metrics: ScorecardMetric[]): Recommendation[] {
-  const recommendations: Recommendation[] = [];
-  const byName = new Map(metrics.map((m) => [m.name, m]));
-
-  const consistency = byName.get("codeConsistency");
-  if (consistency?.measured && consistency.score < 100) {
-    recommendations.push({
-      metric: "codeConsistency",
-      severity: "medium",
-      advice: "Configure a linter and run it yourself with its fix flag after reviewing what it changes. Reflex will not run it for you in Phase 0.",
-    });
-  }
-
-  const typeSafety = byName.get("typeSafety");
-  if (typeSafety?.measured && typeSafety.value < 95) {
-    recommendations.push({
-      metric: "typeSafety",
-      severity: "high",
-      advice: "Run your typechecker (for example: bun run typecheck) and fix reported errors. Tighten tsconfig strict flags gradually.",
-    });
-  }
-
-  const deps = byName.get("dependencyHealth");
-  if (deps?.measured && deps.value < 100) {
-    recommendations.push({
-      metric: "dependencyHealth",
-      severity: "high",
-      advice: "Pin unpinned dependencies and review updates manually with tests. Reflex never runs audit fix or update commands for you.",
-    });
-  }
-
-  const coverage = byName.get("testCoverage");
-  if (coverage && !coverage.measured) {
-    recommendations.push({
-      metric: "testCoverage",
-      severity: "medium",
-      advice: "No coverage report found. Run your test suite with coverage yourself so Reflex can read the report.",
-    });
-  }
-
-  return recommendations;
+/** Recommendations are the top findings themselves, severity-ordered. */
+export function recommendationsFor(findings: Finding[]): Recommendation[] {
+  return sortFindings(findings)
+    .filter((f) => f.severity !== "info")
+    .slice(0, 10)
+    .map((f) => ({
+      metric: f.category,
+      severity: f.severity === "critical" || f.severity === "high" ? "high"
+        : f.severity === "medium" ? "medium" : "low",
+      advice: `${f.file}:${f.line} [${f.rule}] ${f.message}${f.fixHint ? ` Fix: ${f.fixHint}` : ""}`,
+    }));
 }
 
 function main(): void {
@@ -118,11 +81,11 @@ use reflex evolve --prescription <file> for proposal-based changes.
   }
 
   const scorecard = JSON.parse(result.stdout) as {
-    compositeScore: number;
+    score: number | null;
     weakestMetric: string;
-    metrics: ScorecardMetric[];
+    findings: Finding[];
   };
-  const recommendations = recommendationsFor(scorecard.metrics);
+  const recommendations = recommendationsFor(scorecard.findings);
 
   if (values.json) {
     console.log(JSON.stringify({ scorecard, recommendations, applied: [] }, null, 2));
@@ -130,10 +93,10 @@ use reflex evolve --prescription <file> for proposal-based changes.
   }
 
   console.log("\nReflex Fix It (report-only)\n");
-  console.log(`Composite (measured metrics): ${scorecard.compositeScore}/100`);
-  console.log(`Weakest measured metric: ${scorecard.weakestMetric}\n`);
+  console.log(`Score (measured categories): ${scorecard.score === null ? "not measured" : `${scorecard.score}/100`}`);
+  console.log(`Weakest measured category: ${scorecard.weakestMetric}\n`);
   if (recommendations.length === 0) {
-    console.log("No recommendations. Measured metrics look healthy.");
+    console.log("No recommendations. No actionable findings from measured detectors.");
   } else {
     console.log("Recommendations (nothing was changed):\n");
     recommendations.forEach((rec, i) => {

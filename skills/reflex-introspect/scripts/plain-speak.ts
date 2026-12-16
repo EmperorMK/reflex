@@ -4,6 +4,28 @@
  */
 
 export const METRIC_EXPLANATIONS: Record<string, string[]> = {
+  security: [
+    "Security findings: hardcoded secrets and dangerous code patterns found by deterministic detectors.",
+    "Evidence is redacted. Critical and high findings fail reflex check.",
+  ],
+  correctness: [
+    "Correctness findings: TypeScript compiler diagnostics when tsc is available, plus any-density heuristics.",
+    "Unmeasured when there is no tsconfig or no local typescript package.",
+  ],
+  reliability: [
+    "Reliability findings: empty catch blocks and branch-density heuristics.",
+    "Heuristics are labelled; they point at where untested paths hide.",
+  ],
+  maintainability: [
+    "Maintainability findings: TODO/FIXME markers, long files, and deep nesting heuristics.",
+  ],
+  dependencies: [
+    "Dependency findings: offline risk only, such as missing lockfiles, unpinned ranges, remote URLs, and install scripts.",
+    "No CVE database is consulted, so known-vulnerability coverage is unmeasured.",
+  ],
+  tests: [
+    "Test findings: untested source files by name pairing, empty test files, and skipped tests.",
+  ],
   typeSafety: [
     "Type safety: how well TypeScript knows what your variables are.",
     "Higher is better. Add type annotations, avoid any, enable strict mode.",
@@ -30,7 +52,7 @@ export const METRIC_EXPLANATIONS: Record<string, string[]> = {
   ],
   buildPerformance: [
     "Build performance: how long a build takes.",
-    "Reflex does not run your build during analysis, so this is reported, not measured, in Phase 0.",
+    "Reflex does not run your build during analysis, so build performance is not measured.",
   ],
 };
 

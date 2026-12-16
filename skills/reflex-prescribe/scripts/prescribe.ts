@@ -1,192 +1,253 @@
 #!/usr/bin/env bun
 /**
- * Reflex Prescribe - Self-prescription engine
+ * Reflex Prescribe - turns Phase 1 findings into a prescription.
+ *
+ * Input is the findings JSON from reflex check / introspect (or a
+ * project path, sensed directly). Findings are consumed in severity
+ * order; the prescription targets the real files named by the top
+ * findings, capped by the blast-radius limit. Prescriptions carry no
+ * shell commands and grant no approval: evolve is dry-run by default
+ * and --apply is the only approval.
  */
 
 import { parseArgs } from "node:util";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { senseProject } from "../../reflex-core/scripts/sensing.ts";
+import {
+  sortFindings,
+  type Category,
+  type Finding,
+} from "../../reflex-core/scripts/findings.ts";
 
-const { values } = parseArgs({
-  options: {
-    scorecard: { type: "string" },
-    "seeds-dir": { type: "string" },
-    output: { type: "string" },
-    json: { type: "boolean", default: false },
-    "list-playbooks": { type: "boolean", default: false },
-    help: { type: "boolean", short: "h", default: false },
-  },
-  strict: false,
-});
-
-if (values.help) {
-  console.log(`
-Reflex Prescribe - Your code's immune response
-
-Usage:
-  reflex prescribe [options]
-
-Options:
-  --scorecard <file>       Path to introspection JSON output
-  --seeds-dir <dir>        Directory for prescription output
-  --output <file>          Output prescription JSON to file
-  --json                   Output as JSON (to stdout)
-  --list-playbooks         List all available playbooks
-  -h, --help               Show this help
-`);
-  process.exit(0);
-}
-
-const PLAYBOOKS: Record<string, { name: string; metric: string; severity: string; autoApprove: boolean }> = {
-  A: { name: "Type Coverage Expansion", metric: "typeSafety", severity: "WARNING", autoApprove: true },
-  B: { name: "Strict Mode Migration", metric: "typeSafety", severity: "CRITICAL", autoApprove: false },
-  C: { name: "Test Coverage Expansion", metric: "testCoverage", severity: "WARNING", autoApprove: true },
-  D: { name: "Critical Path Testing", metric: "testCoverage", severity: "CRITICAL", autoApprove: false },
-  E: { name: "Complexity Reduction", metric: "codeComplexity", severity: "WARNING", autoApprove: true },
-  F: { name: "Architecture Refactor", metric: "codeComplexity", severity: "CRITICAL", autoApprove: false },
-  G: { name: "Dependency Updates", metric: "dependencyHealth", severity: "WARNING", autoApprove: true },
-  H: { name: "Major Version Migration", metric: "dependencyHealth", severity: "CRITICAL", autoApprove: false },
-  I: { name: "Security Patch", metric: "securityVulns", severity: "WARNING", autoApprove: true },
-  J: { name: "Security Overhaul", metric: "securityVulns", severity: "CRITICAL", autoApprove: false },
-  K: { name: "Lint Rule Fixes", metric: "codeConsistency", severity: "WARNING", autoApprove: true },
-  L: { name: "Formatter Migration", metric: "codeConsistency", severity: "CRITICAL", autoApprove: false },
-  M: { name: "Build Optimization", metric: "buildPerformance", severity: "WARNING", autoApprove: true },
-  N: { name: "Bundle Size Reduction", metric: "buildPerformance", severity: "CRITICAL", autoApprove: false },
+export const PLAYBOOKS: Record<string, { name: string; category: Category; severity: string }> = {
+  A: { name: "Correctness Fixes", category: "correctness", severity: "WARNING" },
+  B: { name: "Correctness Overhaul", category: "correctness", severity: "CRITICAL" },
+  C: { name: "Test Gap Closure", category: "tests", severity: "WARNING" },
+  D: { name: "Critical Path Testing", category: "tests", severity: "CRITICAL" },
+  E: { name: "Reliability Hardening", category: "reliability", severity: "WARNING" },
+  F: { name: "Reliability Overhaul", category: "reliability", severity: "CRITICAL" },
+  G: { name: "Maintainability Cleanup", category: "maintainability", severity: "WARNING" },
+  H: { name: "Maintainability Refactor", category: "maintainability", severity: "CRITICAL" },
+  I: { name: "Dependency Risk Reduction", category: "dependencies", severity: "WARNING" },
+  J: { name: "Dependency Overhaul", category: "dependencies", severity: "CRITICAL" },
+  K: { name: "Security Patch", category: "security", severity: "WARNING" },
+  L: { name: "Security Overhaul", category: "security", severity: "CRITICAL" },
 };
 
-function listPlaybooks() {
-  console.log("\nAvailable Playbooks:\n");
-  console.log("ID | Name                         | Metric            | Severity  | Approval");
-  console.log("---|------------------------------|-------------------|-----------|---------");
-
-  for (const [id, p] of Object.entries(PLAYBOOKS)) {
-    const approval = p.autoApprove ? "No" : "Yes*";
-    console.log(id.padEnd(3) + "| " + p.name.padEnd(29) + "| " + p.metric.padEnd(18) + "| " + p.severity.padEnd(10) + "| " + approval);
+function playbookFor(finding: Finding): string {
+  const critical = finding.severity === "critical" || finding.severity === "high";
+  for (const [id, playbook] of Object.entries(PLAYBOOKS)) {
+    if (playbook.category !== finding.category) continue;
+    if ((playbook.severity === "CRITICAL") === critical) return id;
   }
-
-  console.log("\n* = Requires human approval\n");
+  return "A";
 }
 
-function getPlaybook(metric: string, status: string): string | null {
-  const map: Record<string, Record<string, string>> = {
-    typeSafety: { warning: "A", critical: "B" },
-    testCoverage: { warning: "C", critical: "D" },
-    codeComplexity: { warning: "E", critical: "F" },
-    dependencyHealth: { warning: "G", critical: "H" },
-    securityVulns: { warning: "I", critical: "J" },
-    codeConsistency: { warning: "K", critical: "L" },
-    buildPerformance: { warning: "M", critical: "N" },
-  };
-
-  const statusKey = status === "healthy" ? "warning" : status;
-  return map[metric]?.[statusKey] || null;
+export interface Prescription {
+  id: string;
+  playbook: string;
+  playbookName: string;
+  metric: Category;
+  currentValue: number;
+  targetValue: number;
+  autoApprove: false;
+  severity: string;
+  goal: string;
+  constraints: string[];
+  targetFiles: string[];
+  metricName: string | null;
+  maxIterations: number;
+  governorRules: { blastRadius: number; regressionThreshold: number };
+  findings: Finding[];
 }
 
-interface ScorecardMetric { name: string; value: number; target: number; status: string }
-interface Scorecard { metrics: ScorecardMetric[]; weakestMetric: string }
-
-function generateSeedSpec(metric: string, playbookId: string, scorecard: Scorecard) {
+/** Build a prescription from severity-ordered findings. Null when there is nothing to prescribe. */
+export function prescribeFromFindings(input: Finding[], blastRadius = 5): Prescription | null {
+  const findings = sortFindings(input).filter((f) => f.severity !== "info");
+  if (findings.length === 0) return null;
+  const top = findings[0];
+  const playbookId = playbookFor(top);
   const playbook = PLAYBOOKS[playbookId];
-  const metricData = scorecard.metrics.find((m) => m.name === metric);
+
+  const targetFiles: string[] = [];
+  for (const finding of findings) {
+    if (!targetFiles.includes(finding.file)) targetFiles.push(finding.file);
+    if (targetFiles.length >= blastRadius) break;
+  }
+  const targeted = findings.filter((f) => targetFiles.includes(f.file)).slice(0, 20);
+  const topRules = [...new Set(targeted.slice(0, 5).map((f) => f.rule))].join(", ");
+  const id = `rx-${createHash("sha256")
+    .update(targeted.map((f) => f.id).join("|"))
+    .digest("hex")
+    .slice(0, 12)}`;
 
   return {
-    id: "rx-" + Date.now() + "-" + metric,
-    generated: new Date().toISOString(),
+    id,
     playbook: playbookId,
     playbookName: playbook.name,
-    metric: metric,
-    currentValue: metricData?.value || 0,
-    targetValue: metricData?.target || 0,
-    autoApprove: playbook.autoApprove,
-    severity: playbook.severity,
-    goal: "Improve " + metric + " from " + (metricData?.value || 0) + " to " + (metricData?.target || 0),
+    metric: top.category,
+    currentValue: findings.length,
+    targetValue: 0,
+    autoApprove: false,
+    severity: top.severity.toUpperCase(),
+    goal: `Address ${targeted.length} ${top.category} findings (${topRules}) in ${targetFiles.join(", ")}`,
     constraints: [
-      "No changes to production logic without tests",
-      "Maintain existing functionality",
-      "Use project's existing patterns and conventions",
+      "Fix the listed findings with the smallest change that resolves each one",
+      "Maintain existing functionality; do not change unrelated code",
+      "Use the project's existing patterns and conventions",
+      "Never introduce shell command strings, eval, or hardcoded secrets",
     ],
-    targetFiles: ["src/**/*.ts", "src/**/*.tsx"],
-    metricName: null, // prescriptions never carry shell commands; see evolve safety gates
+    targetFiles,
+    metricName: top.category === "correctness" ? "typecheck"
+      : top.category === "tests" ? "bun-test"
+      : null,
     maxIterations: 10,
-    governorRules: { blastRadius: 5, regressionThreshold: 0.02 },
+    governorRules: { blastRadius, regressionThreshold: 0.02 },
+    findings: targeted,
   };
 }
 
-async function main() {
+const HELP = `
+Reflex Prescribe - prescription from real findings
+
+Usage:
+  reflex prescribe --scorecard <file> [options]
+  reflex prescribe --project <dir> [options]
+
+Options:
+  --scorecard <file>   Findings JSON from reflex check / introspect --json
+  -p, --project <dir>  Sense this project directly instead of reading a scorecard
+  --seeds-dir <dir>    Directory for prescription output
+  --output <file>      Output prescription JSON to file
+  --json               Output as JSON (to stdout)
+  --list-playbooks     List all available playbooks
+  -h, --help           Show this help
+
+Exit codes: 0 ok (including no findings), 2 usage error.
+Prescriptions carry no shell commands and grant no approval.
+`;
+
+function listPlaybooks(): void {
+  console.log("\nAvailable Playbooks:\n");
+  console.log("ID | Name                         | Category        | Severity");
+  console.log("---|------------------------------|-----------------|---------");
+  for (const [id, playbook] of Object.entries(PLAYBOOKS)) {
+    console.log(
+      `${id.padEnd(3)}| ${playbook.name.padEnd(29)}| ${playbook.category.padEnd(16)}| ${playbook.severity}`,
+    );
+  }
+  console.log("\nApproval is never granted by a prescription; evolve --apply is the only approval.\n");
+}
+
+function main(): void {
+  let values: Record<string, unknown>;
+  try {
+    values = parseArgs({
+      options: {
+        scorecard: { type: "string" },
+        project: { type: "string", short: "p" },
+        "seeds-dir": { type: "string" },
+        output: { type: "string" },
+        json: { type: "boolean", default: false },
+        "list-playbooks": { type: "boolean", default: false },
+        help: { type: "boolean", short: "h", default: false },
+      },
+      strict: true,
+    }).values as Record<string, unknown>;
+  } catch (error) {
+    console.error(`Usage error: ${(error as Error).message}`);
+    console.error(HELP);
+    process.exitCode = 2;
+    return;
+  }
+
+  if (values.help) {
+    console.log(HELP);
+    return;
+  }
   if (values["list-playbooks"]) {
     listPlaybooks();
-    process.exit(0);
+    return;
   }
 
-  const scorecardPath = values.scorecard as string;
-  if (!scorecardPath) {
-    console.error("Error: --scorecard <file> is required");
-    process.exit(1);
-  }
-
-  if (!existsSync(scorecardPath)) {
-    console.error("Error: Scorecard not found: " + scorecardPath);
-    process.exit(1);
-  }
-
-  const scorecard = JSON.parse(readFileSync(scorecardPath, "utf-8")) as Scorecard;
-  const weakestMetric = scorecard.weakestMetric;
-  const weakestData = scorecard.metrics.find((m) => m.name === weakestMetric);
-
-  if (!weakestData) {
-    console.error("Error: Could not find weakest metric in scorecard");
-    process.exit(1);
-  }
-
-  const playbookId = getPlaybook(weakestMetric, weakestData.status);
-  if (!playbookId) {
-    console.log("\nNo playbook available for metric: " + weakestMetric + " (" + weakestData.status + ")");
-    process.exit(0);
-  }
-
-  const playbook = PLAYBOOKS[playbookId];
-  const seedSpec = generateSeedSpec(weakestMetric, playbookId, scorecard);
-
-  // JSON output mode
-  if (values.json) {
-    console.log(JSON.stringify(seedSpec, null, 2));
-    
-    // Also save to file if --output specified
-    if (values.output) {
-      writeFileSync(values.output as string, JSON.stringify(seedSpec, null, 2));
-    } else {
-      // Still save to seeds dir
-      const seedsDir = (values["seeds-dir"] as string) || process.env.REFLEX_SEEDS_DIR || resolve(process.env.HOME || "/root", "Seeds/reflex");
-      mkdirSync(seedsDir, { recursive: true });
-      const outputPath = resolve(seedsDir, seedSpec.id + ".json");
-      writeFileSync(outputPath, JSON.stringify(seedSpec, null, 2));
+  let findings: Finding[];
+  if (values.project) {
+    const projectPath = resolve(values.project as string);
+    if (!existsSync(projectPath)) {
+      console.error(`Usage error: project not found: ${projectPath}`);
+      process.exitCode = 2;
+      return;
     }
-    process.exit(0);
+    findings = senseProject(projectPath).findings;
+  } else if (values.scorecard) {
+    const scorecardPath = values.scorecard as string;
+    if (!existsSync(scorecardPath)) {
+      console.error(`Usage error: scorecard not found: ${scorecardPath}`);
+      process.exitCode = 2;
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(scorecardPath, "utf-8"));
+    } catch {
+      console.error(`Usage error: scorecard is not valid JSON: ${scorecardPath}`);
+      process.exitCode = 2;
+      return;
+    }
+    const candidate = (parsed as { findings?: unknown }).findings;
+    if (!Array.isArray(candidate)) {
+      console.error(
+        "Usage error: scorecard has no findings array. Re-run: reflex introspect --json > scorecard.json",
+      );
+      process.exitCode = 2;
+      return;
+    }
+    findings = candidate as Finding[];
+  } else {
+    console.error("Usage error: --scorecard <file> or --project <dir> is required");
+    console.error(HELP);
+    process.exitCode = 2;
+    return;
   }
 
-  // Output
+  const prescription = prescribeFromFindings(findings);
+  if (!prescription) {
+    if (values.json) {
+      console.log(JSON.stringify({ prescription: null, findings: 0, message: "No actionable findings" }, null, 2));
+    } else {
+      console.log("\nNo actionable findings. Nothing to prescribe.\n");
+    }
+    return;
+  }
+
+  const json = JSON.stringify(prescription, null, 2);
+  if (values.output) {
+    writeFileSync(values.output as string, `${json}\n`);
+  } else if (!values.json) {
+    const seedsDir = (values["seeds-dir"] as string | undefined) ??
+      process.env.REFLEX_SEEDS_DIR ??
+      resolve(process.env.HOME ?? "/root", "Seeds/reflex");
+    mkdirSync(seedsDir, { recursive: true });
+    const outputPath = resolve(seedsDir, `${prescription.id}.json`);
+    writeFileSync(outputPath, `${json}\n`);
+    console.log(`Prescription saved to: ${outputPath}`);
+  }
+
+  if (values.json) {
+    console.log(json);
+    return;
+  }
   console.log("\n========================================");
   console.log("  REFLEX PRESCRIPTION");
   console.log("========================================");
-  console.log("  Target: " + weakestMetric + " (" + weakestData.value + " -> " + weakestData.target + ")");
-  console.log("  Playbook: " + playbookId + " (" + playbook.name + ")");
-  console.log("  Severity: " + playbook.severity);
-  const approvalText = playbook.autoApprove ? "Not required" : "Required";
-  console.log("  Approval: " + approvalText);
-  console.log("----------------------------------------");
-  console.log("  SEED SPECIFICATION");
-  console.log("  Goal: " + seedSpec.goal);
-  console.log("  Target files: " + seedSpec.targetFiles[0]);
+  console.log(`  Playbook: ${prescription.playbook} (${prescription.playbookName})`);
+  console.log(`  Category: ${prescription.metric}, severity ${prescription.severity}`);
+  console.log(`  Goal: ${prescription.goal}`);
+  console.log(`  Target files: ${prescription.targetFiles.join(", ")}`);
+  console.log("  Approval: explicit evolve --apply required");
   console.log("========================================\n");
-
-  // Save prescription
-  const seedsDir = (values["seeds-dir"] as string) || process.env.REFLEX_SEEDS_DIR || resolve(process.env.HOME || "/root", "Seeds/reflex");
-  mkdirSync(seedsDir, { recursive: true });
-
-  const outputPath = resolve(seedsDir, seedSpec.id + ".json");
-  writeFileSync(outputPath, JSON.stringify(seedSpec, null, 2));
-
-  console.log("Prescription saved to: " + outputPath + "\n");
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+if (import.meta.main) main();
