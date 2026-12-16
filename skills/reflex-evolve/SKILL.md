@@ -1,6 +1,6 @@
 ---
 name: reflex-evolve
-description: Runs prescriptions through the Phase 2 verified patch loop. Isolated worktree, diff-only patches, baseline and after verification, receipts in .reflex/. Propose-only by default. Local Ollama by default, BYO-Model for cloud providers.
+description: Runs prescriptions through the Phase 2 verified patch loop. Isolated worktree, diff-only patches, baseline and after verification, receipts in .reflex/. Propose-only by default. Provider chosen explicitly in reflex setup; none is a default.
 ---
 
 # Reflex Evolve
@@ -39,5 +39,5 @@ reflex evolve --prescription rx.json --project ./my-app --codemods-only
    human summary, and the secret-redacted diff.
 
 `autoApprove` and `metricCommand` inside a prescription grant and
-execute nothing. Supported providers: `ollama` (default, local),
-`openai`, `anthropic`.
+execute nothing. Supported providers, chosen in `reflex setup` with no default:
+`ollama` (local), `openai`, `anthropic`, `openai-compatible`, `none`.

@@ -145,7 +145,7 @@ REQUIREMENTS:
 
 OUTPUT ONLY THE TEST CODE, no explanations.`;
 
-  // Call LLM via the shared local-first client (Ollama by default,
+  // Call LLM via the shared client (provider chosen in reflex setup,
   // or REFLEX_LLM_PROVIDER plus REFLEX_LLM_API_KEY for cloud providers).
   let testCode = await callLLM(prompt);
   

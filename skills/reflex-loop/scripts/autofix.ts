@@ -181,11 +181,11 @@ Options:
     verifyMetrics: [metricName],
     llm: async (prompt: string) => {
       if (!isConfigured()) {
-        throw new Error("LLM not configured. Use local Ollama (default) or set REFLEX_LLM_PROVIDER and REFLEX_LLM_API_KEY.");
+        throw new Error("No LLM provider configured. Run `reflex setup` to choose one, or set REFLEX_LLM_PROVIDER and REFLEX_LLM_API_KEY where needed.");
       }
       return callLLM(prompt);
     },
-    providerLabel: `${config.provider} (${config.model})`,
+    providerLabel: `${config.provider ?? "none"} (${config.model ?? "no model"})`,
   });
 
   if (values.json) {

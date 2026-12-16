@@ -1,6 +1,6 @@
 ---
 name: reflex-swarm
-description: Phase 3 swarm orchestration with Phase 4 outcome memory and Phase 5 opt-in cross-project learning. Specialist agents per finding category (security, correctness, dependencies, reliability, tests, maintainability) under one governor policy, executing only through the Phase 2 verified patch loop, with deterministic reviewer checks and a swarm receipt in .reflex/. Propose-only by default. Local Ollama by default.
+description: Phase 3 swarm orchestration with Phase 4 outcome memory and Phase 5 opt-in cross-project learning. Specialist agents per finding category (security, correctness, dependencies, reliability, tests, maintainability) under one governor policy, executing only through the Phase 2 verified patch loop, with deterministic reviewer checks and a swarm receipt in .reflex/. Propose-only by default. Provider chosen explicitly in reflex setup; none is a default.
 ---
 
 # Reflex Swarm
@@ -88,6 +88,6 @@ vetoed, in conflict, or skipped because its LLM was unavailable or
 failed, 2 usage error.
 
 Not true: no sync between machines and no CVE database. LLM
-specialists need a reachable model (local Ollama by default); the
+specialists need a provider chosen in `reflex setup` and reachable; the
 codemod path works with no model at all. The webhook never runs
 the swarm; it only comments.

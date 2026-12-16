@@ -10,9 +10,15 @@ import { defineConfig } from "./skills/reflex-core/scripts/config.ts";
  */
 export default defineConfig({
   llm: {
-    // Fully local by default. Set to "openai" or "anthropic" plus
-    // REFLEX_LLM_API_KEY in the environment to use a cloud provider.
-    provider: "ollama",
+    // No provider is forced. Run `reflex setup` to choose one; the
+    // choice is stored in ~/.reflex/config.json and outranks this
+    // file. Environment variables outrank both. Options: "ollama"
+    // (local, no key), "openai" (chat completions, key in env),
+    // "anthropic" (Messages API, key in env), "openai-compatible"
+    // (custom base URL, key optional), "none" (sensing and codemods
+    // only). Setting a provider here is an explicit install-level
+    // choice; API keys still belong in the environment, never here.
+    // provider: "ollama",
   },
   safety: {
     maxFilesPerCycle: 5,
@@ -35,8 +41,8 @@ export default defineConfig({
     // Specialist agents, one per finding category. Security and
     // correctness use the large tier, the rest the small tier; set
     // model names here or via REFLEX_SWARM_MODEL_SMALL/LARGE.
-    // Unset tiers fall back to REFLEX_LLM_MODEL, then the provider
-    // default. Governor caps bound one whole swarm run.
+    // Unset tiers fall back to REFLEX_LLM_MODEL, then the chosen
+    // provider's suggested model. Governor caps bound one swarm run.
     enabledRoles: [
       "security", "correctness", "dependencies",
       "reliability", "tests", "maintainability",

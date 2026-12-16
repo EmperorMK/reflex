@@ -283,7 +283,7 @@ export async function runPatchLoop(options: PatchOptions): Promise<PatchReceipt>
         } catch (error) {
           record.reasons.push(
             `LLM call failed: ${(error as Error).message}. No files were modified. ` +
-              "Start Ollama locally or set REFLEX_LLM_PROVIDER and REFLEX_LLM_API_KEY.",
+              "Run `reflex setup` to choose a provider, or check the configured provider is reachable.",
           );
           break;
         }

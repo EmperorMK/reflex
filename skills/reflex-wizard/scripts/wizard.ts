@@ -1,14 +1,32 @@
 #!/usr/bin/env bun
 /**
- * Reflex Setup Wizard - Interactive onboarding for beginners
- * 
- * Asks questions, detects project type, creates config, offers to run first scan
+ * Reflex provider setup (`reflex setup`, alias `reflex wizard`).
+ *
+ * No provider is forced on the user. Setup renders every option,
+ * numbered, with no preselected default: an empty answer re-prompts
+ * and never chooses. The non-secret choice (provider, model,
+ * endpoint) persists to the user config (~/.reflex/config.json, or
+ * $REFLEX_USER_CONFIG). API keys stay in the environment and are
+ * never asked for or written to any file.
+ *
+ * Precedence: environment, then user config, then the install
+ * reflex.config.ts, then unset (sensing and codemods only).
  */
 
 import { parseArgs } from "node:util";
 import * as readline from "node:readline";
-import * as fs from "node:fs";
-import * as path from "node:path";
+import {
+  PROVIDER_OPTIONS,
+  VALID_PROVIDER_NAMES,
+  parseProviderChoice,
+  providerOption,
+  renderProviderOptions,
+  resolveProvider,
+  userConfigPath,
+  writeUserProviderChoice,
+  type PersistedProviderChoice,
+  type ProviderChoice,
+} from "../../reflex-core/scripts/provider.ts";
 
 export interface ProjectConfig {
   name: string;
@@ -23,116 +41,23 @@ export interface ProjectConfig {
   };
 }
 
-export async function runWizard(): Promise<void> {
-const { values } = parseArgs({
-  options: {
-    project: { type: "string", short: "p" },
-    quick: { type: "boolean", default: false },
-    help: { type: "boolean", short: "h", default: false },
-  },
-  strict: false,
-});
-
-if (values.help) {
-  console.log(`
-Reflex Setup Wizard - Interactive onboarding for beginners
-
-Usage:
-  bun wizard.ts [options]
-
-Options:
-  -p, --project <dir>   Project directory to set up
-  --quick                Skip interactive prompts, use defaults
-  -h, --help             Show this help
-
-The wizard will:
-  1. Ask about your project
-  2. Create reflex.config.ts config
-  3. Offer to run first quality check
-`);
-  process.exit(0);
-}
-
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  });
-
-  const question = (prompt: string): Promise<string> => 
-    new Promise(resolve => rl.question(prompt, resolve));
-
-  console.log("\n⚡ REFLEX SETUP WIZARD\n");
-  console.log("Let's get your project set up. I'll ask a few questions.\n");
-
-  const config: ProjectConfig = {
-    name: "",
-    type: "",
-    language: "",
-    llmProvider: "",
-    autoFix: false,
-    notifications: {},
-  };
-
-  // Detect project
-  const projectPath = (values.project as string) || process.cwd();
-  config.name = path.basename(projectPath);
-
-  // Detect language
-  if (fs.existsSync(path.join(projectPath, "tsconfig.json"))) {
-    config.language = "typescript";
-  } else if (fs.existsSync(path.join(projectPath, "package.json"))) {
-    config.language = "javascript";
-  } else if (fs.existsSync(path.join(projectPath, "pyproject.toml"))) {
-    config.language = "python";
-  } else {
-    config.language = await question("What language is this project? (typescript/javascript/python) ") || "typescript";
-  }
-
-  console.log(`\nDetected: ${config.language} project\n`);
-
-  // Project type
-  if (values.quick) {
-    config.type = "web";
-    config.llmProvider = "ollama";
-    config.autoFix = true;
-  } else {
-    config.type = await question("Project type? (web/api/cli/library) ") || "web";
-    config.llmProvider = await question("LLM provider? (ollama/openai/anthropic) [default: ollama, local] ") || "ollama";
-    const autoFixAnswer = await question("Enable auto-fix for safe playbooks? (y/n) [default: y] ");
-    config.autoFix = autoFixAnswer.toLowerCase() !== "n";
-  }
-
-  rl.close();
-
-  // Generate config file
-  const configContent = generateConfig(config);
-  const configPath = path.join(projectPath, "reflex.config.ts");
-  
-  fs.writeFileSync(configPath, configContent);
-  console.log(`\n✓ Created reflex.config.ts\n`);
-
-  // Offer to run first scan
-  console.log("=== CONFIGURATION COMPLETE ===\n");
-  console.log(`Project: ${config.name}`);
-  console.log(`Language: ${config.language}`);
-  console.log(`Type: ${config.type}`);
-  console.log(`LLM: ${config.llmProvider}`);
-  console.log(`Auto-fix: ${config.autoFix ? "enabled" : "disabled"}`);
-  console.log(`\nConfig saved to: ${configPath}`);
-  console.log("\nNext step: Run `reflex check` to see your quality score.\n");
-}
-
+/**
+ * Legacy project config generator, kept for compatibility. An
+ * unknown or absent provider emits no provider at all: setup never
+ * substitutes one the user did not choose.
+ */
 export function generateConfig(config: ProjectConfig): string {
-  const provider = ["ollama", "openai", "anthropic"].includes(config.llmProvider)
-    ? config.llmProvider
-    : "ollama";
+  const known = VALID_PROVIDER_NAMES.includes(config.llmProvider as ProviderChoice);
+  const providerLine = known
+    ? `    provider: "${config.llmProvider}",`
+    : "    // No provider chosen. Run `reflex setup` to choose one.";
   return `// Reflex Configuration
 // Generated by setup wizard for ${config.name} (${config.type}, ${config.language}).
 // Environment variables override these values. API keys stay in the environment.
 
 export default {
   llm: {
-    provider: "${provider}",
+${providerLine}
   },
   safety: {
     maxFilesPerCycle: 5,
@@ -146,6 +71,292 @@ export default {
 `;
 }
 
+export interface SetupIo {
+  /** Ask a question; resolves the raw answer, or null on EOF. */
+  ask: (prompt: string) => Promise<string | null>;
+  print: (line: string) => void;
+}
+
+export interface SetupOptions {
+  argv?: string[];
+  io?: SetupIo;
+  env?: NodeJS.ProcessEnv;
+  /** Install-config llm choice, when the caller loaded it. */
+  installChoice?: PersistedProviderChoice | null;
+  /** Connection test hook; defaults to the real LLM client. */
+  testConnection?: (env: NodeJS.ProcessEnv) => Promise<{ success: boolean; message: string }>;
+}
+
+const HELP = `
+Reflex setup: choose an LLM provider. No provider is a default.
+
+Usage:
+  reflex setup                      Interactive: renders every option
+  reflex setup --provider <name> [--model <m>] [--endpoint <url>] [--yes]
+  reflex setup --provider none      Sensing and codemods only
+  reflex setup --show               Show the effective choice and its source
+
+Providers:
+${PROVIDER_OPTIONS.map((o) => `  ${o.choice.padEnd(18)} ${o.description}`).join("\n")}
+
+The choice (provider, model, endpoint) is stored in the user config
+(~/.reflex/config.json, or $REFLEX_USER_CONFIG). API keys are never
+stored: export the provider's key variable in your environment.
+Precedence: environment, then user config, then install
+reflex.config.ts, then unset.
+
+--quick requires --provider; it never picks one for you.
+`;
+
+function showCurrent(
+  env: NodeJS.ProcessEnv,
+  installChoice: PersistedProviderChoice | null | undefined,
+  print: (line: string) => void,
+): number {
+  const resolved = resolveProvider(env, installChoice);
+  print("Reflex provider setup");
+  print(
+    `  provider:   ${resolved.provider ?? (resolved.explicitlyNone ? "none" : "not configured")}`,
+  );
+  print(`  model:      ${resolved.model ?? "-"}`);
+  print(`  endpoint:   ${resolved.endpoint ?? "-"}`);
+  print(`  source:     ${resolved.source}`);
+  print(`  configured: ${resolved.configured ? "yes" : "no"}`);
+  print(`  user config: ${userConfigPath(env)}`);
+  if (!resolved.configured && resolved.unconfiguredReason) {
+    print(`  ${resolved.unconfiguredReason}`);
+  }
+  return 0;
+}
+
+async function maybeTestConnection(
+  choice: PersistedProviderChoice,
+  io: SetupIo,
+  env: NodeJS.ProcessEnv,
+  testConnection: SetupOptions["testConnection"],
+): Promise<void> {
+  const option = providerOption(choice.provider);
+  if (option.keyEnvVar && !option.keyOptional) {
+    const present = !!(env.REFLEX_LLM_API_KEY || env[option.keyEnvVar]);
+    io.print(
+      present
+        ? `  ${option.keyEnvVar} is set in your environment.`
+        : `  Export ${option.keyEnvVar} in your environment before LLM calls. ` +
+            "Reflex never stores keys in config files.",
+    );
+    if (!present) return;
+  }
+  const answer = await io.ask("Test the connection now? (y/n) [n] ");
+  if (!answer || answer.trim().toLowerCase() !== "y") return;
+  const test =
+    testConnection ??
+    (async (testEnv: NodeJS.ProcessEnv) => {
+      const { testConnection: real } = await import(
+        "../../reflex-core/scripts/llm-client.ts"
+      );
+      return real({ env: testEnv });
+    });
+  // Test with the just-chosen values, without persisting any key.
+  const testEnv = {
+    ...env,
+    REFLEX_LLM_PROVIDER: choice.provider,
+    ...(choice.model ? { REFLEX_LLM_MODEL: choice.model } : {}),
+    ...(choice.endpoint ? { REFLEX_LLM_ENDPOINT: choice.endpoint } : {}),
+  };
+  const result = await test(testEnv);
+  io.print(
+    result.success
+      ? `  Connection OK: ${result.message}`
+      : `  Connection failed: ${result.message}`,
+  );
+}
+
+export async function runSetup(options: SetupOptions = {}): Promise<number> {
+  const env = options.env ?? process.env;
+  const print = options.io?.print ?? ((line: string) => console.log(line));
+  const { values } = parseArgs({
+    args: options.argv ?? process.argv.slice(2),
+    options: {
+      provider: { type: "string" },
+      model: { type: "string" },
+      endpoint: { type: "string" },
+      yes: { type: "boolean", default: false },
+      quick: { type: "boolean", default: false },
+      show: { type: "boolean", default: false },
+      project: { type: "string", short: "p" },
+      help: { type: "boolean", short: "h", default: false },
+    },
+    strict: false,
+  });
+
+  if (values.help) {
+    print(HELP);
+    return 0;
+  }
+  if (values.show) return showCurrent(env, options.installChoice, print);
+
+  if (values.quick && !values.provider) {
+    print(
+      "--quick no longer chooses a provider for you. " +
+        `Pass --provider <name>. Valid providers: ${VALID_PROVIDER_NAMES.join(", ")}.`,
+    );
+    return 2;
+  }
+
+  let choice: PersistedProviderChoice;
+
+  if (values.provider) {
+    const parsed = parseProviderChoice(values.provider as string);
+    if (!parsed || (values.provider as string).trim() !== parsed) {
+      print(
+        `Unknown provider "${values.provider}". ` +
+          `Valid providers: ${VALID_PROVIDER_NAMES.join(", ")}.`,
+      );
+      return 2;
+    }
+    const option = providerOption(parsed);
+    choice =
+      parsed === "none"
+        ? { provider: "none" }
+        : {
+            provider: parsed,
+            model: (values.model as string) || option.suggestedModel,
+            endpoint: (values.endpoint as string) || option.standardEndpoint,
+          };
+  } else {
+    const io = options.io;
+    if (!io) {
+      print("Interactive setup needs a terminal. Use --provider <name> for scripts.");
+      return 2;
+    }
+    print("\nReflex provider setup\n");
+    print(renderProviderOptions());
+    let picked: ProviderChoice | null = null;
+    while (!picked) {
+      const answer = await io.ask("Provider (number or name): ");
+      if (answer === null) {
+        print("Setup aborted; no provider was chosen or written.");
+        return 2;
+      }
+      picked = parseProviderChoice(answer);
+      if (!picked) {
+        print(
+          answer.trim()
+            ? `Not a valid choice. Enter 1-${PROVIDER_OPTIONS.length} or a provider name.`
+            : "No default is preselected. Enter a number or a provider name.",
+        );
+      }
+    }
+    if (picked === "none") {
+      choice = { provider: "none" };
+    } else {
+      const option = providerOption(picked);
+      const modelAnswer = await io.ask(
+        `Model [suggestion: ${option.suggestedModel}, Enter to accept or type another]: `,
+      );
+      if (modelAnswer === null) {
+        print("Setup aborted; nothing was written.");
+        return 2;
+      }
+      const endpointAnswer = await io.ask(
+        `Endpoint [${option.standardEndpoint}, Enter to accept or type another]: `,
+      );
+      if (endpointAnswer === null) {
+        print("Setup aborted; nothing was written.");
+        return 2;
+      }
+      choice = {
+        provider: picked,
+        model: modelAnswer.trim() || option.suggestedModel,
+        endpoint: endpointAnswer.trim() || option.standardEndpoint,
+      };
+    }
+  }
+
+  const file = writeUserProviderChoice(choice, env);
+  if (choice.provider === "none") {
+    print(
+      "Saved: no LLM provider. Deterministic sensing and codemods work; " +
+        "LLM specialists will be skipped. Run `reflex setup` anytime to choose one.",
+    );
+  } else {
+    const option = providerOption(choice.provider);
+    print(`Saved provider choice to ${file}:`);
+    print(`  provider: ${choice.provider} (${option.label})`);
+    print(`  model:    ${choice.model}`);
+    print(`  endpoint: ${choice.endpoint}`);
+    if (options.io && !values.provider) {
+      // Interactive flow only: --provider is the scripted path and
+      // must never block on a prompt.
+      await maybeTestConnection(choice, options.io, env, options.testConnection);
+    } else if (option.keyEnvVar && !option.keyOptional) {
+      const present = !!(env.REFLEX_LLM_API_KEY || env[option.keyEnvVar]);
+      print(
+        present
+          ? `  ${option.keyEnvVar} is set in your environment.`
+          : `  Export ${option.keyEnvVar} in your environment before LLM calls. ` +
+              "Reflex never stores keys in config files.",
+      );
+    }
+  }
+  print("Environment variables still override this choice.");
+  return 0;
+}
+
+/** Backwards-compatible name; setup is provider choice now. */
+export async function runWizard(): Promise<void> {
+  const rl = readline.createInterface({ input: process.stdin });
+  // Line-buffered ask: piped stdin delivers every line (and EOF)
+  // before the second question is asked, which rl.question cannot
+  // survive. Queue lines as they arrive; EOF resolves null.
+  const queued: string[] = [];
+  const waiters: Array<(line: string | null) => void> = [];
+  let closed = false;
+  rl.on("line", (line) => {
+    const waiter = waiters.shift();
+    if (waiter) waiter(line);
+    else queued.push(line);
+  });
+  rl.on("close", () => {
+    closed = true;
+    while (waiters.length) (waiters.shift() as (l: string | null) => void)(null);
+  });
+  const io: SetupIo = {
+    ask: (prompt) => {
+      process.stdout.write(prompt);
+      const next = queued.shift();
+      if (next !== undefined) return Promise.resolve(next);
+      if (closed) return Promise.resolve(null);
+      return new Promise((resolve) => waiters.push(resolve));
+    },
+    print: (line) => console.log(line),
+  };
+  // Load the install config choice for --show attribution. It is the
+  // Reflex install root's own file, never a target project's.
+  let installChoice: PersistedProviderChoice | null = null;
+  try {
+    const mod = (await import("../../../reflex.config.ts")) as {
+      default?: { llm?: PersistedProviderChoice };
+    };
+    if (mod.default?.llm?.provider) installChoice = mod.default.llm;
+  } catch {
+    installChoice = null;
+  }
+  const argv = process.argv.slice(2);
+  const interactive =
+    !argv.some((a) => a.startsWith("--provider") || a === "--show" || a === "--help" || a === "-h");
+  const code = await runSetup({
+    argv,
+    io: interactive ? io : { ask: io.ask, print: io.print },
+    installChoice,
+  });
+  rl.close();
+  process.exit(code);
+}
+
 if (import.meta.main) {
-  runWizard().catch((e) => { console.error(e); process.exit(1); });
+  runWizard().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
 }

@@ -75,8 +75,8 @@ Commands:
   eval           Three-stage verification pipeline
   unstuck        Get unstuck with lateral-thinking personas
   personas       List Reflex personas (alias for unstuck)
-  wizard         Interactive setup wizard
-  setup          Interactive setup wizard (alias for wizard)
+  setup          Choose an LLM provider (all options, no default)
+  wizard         Alias for setup
   loop           Single-file verified patch loop
   full-cycle     Run complete self-enhancement cycle
   simulate       Simulate code execution scenarios
@@ -100,9 +100,12 @@ Options:
   --help, -h      Show command-specific help
 
 Environment:
-  REFLEX_LLM_PROVIDER    LLM provider: ollama (default, local), openai, anthropic
-  REFLEX_LLM_API_KEY     API key for external providers
+  REFLEX_LLM_PROVIDER    LLM provider: ollama, openai, anthropic,
+                         openai-compatible, or none. No default:
+                         run 'reflex setup' to choose.
+  REFLEX_LLM_API_KEY     API key for providers that need one
   REFLEX_LLM_MODEL       Model name override
+  REFLEX_LLM_ENDPOINT    Provider base URL override
   REFLEX_SWARM_MODEL_SMALL / _LARGE  Specialist tier models
   REFLEX_SEEDS_DIR       Prescription output directory
 
@@ -113,7 +116,9 @@ Examples:
   reflex full-cycle --project ./my-app
   reflex unstuck --problem "I keep hitting the same error"
   reflex personas --list
-  reflex wizard
+  reflex setup
+  reflex setup --provider ollama --yes
+  reflex setup --show
 
 Exit codes for check/security: 0 ok, 1 critical/high findings, 2 usage error.
 Exit codes for patch/swarm: 0 verified/proposed/applied, 1 rejected/vetoed/
@@ -133,7 +138,16 @@ async function main() {
         resolve(SKILLS_DIR, "reflex-core/scripts/config.ts")
       );
       if (mod.default && typeof mod.default === "object") {
-        applyConfigDefaults(defineConfig(mod.default as Parameters<typeof defineConfig>[0]));
+        const config = defineConfig(mod.default as Parameters<typeof defineConfig>[0]);
+        // Precedence: env, then user config from `reflex setup`,
+        // then this install config. When a user choice exists, the
+        // install llm section must not be applied as env defaults,
+        // or it would outrank the user choice in the LLM client.
+        const { readUserProviderChoice } = await import(
+          resolve(SKILLS_DIR, "reflex-core/scripts/provider.ts")
+        );
+        if (readUserProviderChoice()) config.llm = {};
+        applyConfigDefaults(config);
       }
     }
   } catch {

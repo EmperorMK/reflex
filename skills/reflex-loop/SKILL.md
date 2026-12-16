@@ -1,6 +1,6 @@
 ---
 name: reflex-loop
-description: Single-file verified patch loop. Findings in one file are patched in isolation, verified against an allowlisted metric baseline, and proposed with a receipt. Propose-only by default, local Ollama by default.
+description: Single-file verified patch loop. Findings in one file are patched in isolation, verified against an allowlisted metric baseline, and proposed with a receipt. Propose-only by default. Provider chosen explicitly in reflex setup; none is a default.
 ---
 
 # Reflex Loop
@@ -34,4 +34,4 @@ reflex loop --program program.md --project ./my-app
 5. **Propose or apply** under the approval tiers, with a
    secret-redacted receipt in `.reflex/` either way.
 
-Local Ollama is the default provider and needs no configuration.
+No provider is a default. Run `reflex setup` to choose one; with none configured, codemods still propose and LLM attempts fail with a reason naming setup.

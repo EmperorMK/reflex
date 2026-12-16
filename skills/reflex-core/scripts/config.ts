@@ -1,4 +1,7 @@
 import type { Category, Severity } from "./findings.ts";
+import type { ProviderChoice } from "./provider.ts";
+
+export type { LlmProvider, ProviderChoice } from "./provider.ts";
 
 /**
  * Reflex configuration: one typed format.
@@ -8,12 +11,21 @@ import type { Category, Severity } from "./findings.ts";
  * its own install root, never a config from a target project, because
  * importing a target project's config would execute its code.
  * Environment variables always win over config file values.
+ *
+ * Provider precedence: environment, then the user config written by
+ * `reflex setup` (~/.reflex/config.json), then this install config,
+ * then unset. No provider is a default: unset means deterministic
+ * sensing and codemods only until the user chooses.
  */
 
 export interface ReflexConfig {
   llm: {
-    /** ollama runs fully locally and is the default. */
-    provider: "ollama" | "openai" | "anthropic";
+    /**
+     * Explicit provider choice. Unset (the shipped state) forces
+     * nothing: run `reflex setup` to choose, or set
+     * REFLEX_LLM_PROVIDER. "none" records a deliberate no-LLM choice.
+     */
+    provider?: ProviderChoice;
     model?: string;
     endpoint?: string;
   };
@@ -44,7 +56,7 @@ export interface ReflexConfig {
   swarm: {
     /** Specialist roles enabled, one per finding category. */
     enabledRoles: Category[];
-    /** Ollama (or provider) model names per tier. No secrets here. */
+    /** Model names per specialist tier for the chosen provider. No secrets here. */
     models: { small?: string; large?: string };
     /** Parallel specialist agents (same-file agents always serialize). */
     concurrency: number;
@@ -127,7 +139,7 @@ export interface ReflexConfig {
 }
 
 export const DEFAULT_CONFIG: ReflexConfig = {
-  llm: { provider: "ollama" },
+  llm: {},
   safety: { maxFilesPerCycle: 5, requireExplicitApproval: true },
   webhook: { host: "127.0.0.1", port: 8787 },
   patch: {
@@ -189,7 +201,10 @@ export function defineConfig(config: Partial<ReflexConfig>): ReflexConfig {
  * variables are never overwritten, and no secret is ever read from config.
  */
 export function applyConfigDefaults(config: ReflexConfig): void {
-  process.env.REFLEX_LLM_PROVIDER ??= config.llm.provider;
+  // Only an explicit install-config choice is applied, and only as a
+  // default the environment and user config can outrank (the CLI
+  // applies user config after this). Unset stays unset.
+  if (config.llm.provider) process.env.REFLEX_LLM_PROVIDER ??= config.llm.provider;
   if (config.llm.model) process.env.REFLEX_LLM_MODEL ??= config.llm.model;
   if (config.llm.endpoint) process.env.REFLEX_LLM_ENDPOINT ??= config.llm.endpoint;
   process.env.REFLEX_MAX_FILES_PER_CYCLE ??= String(config.safety.maxFilesPerCycle);

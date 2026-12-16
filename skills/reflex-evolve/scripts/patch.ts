@@ -174,12 +174,12 @@ export async function runPatchCli(values: PatchCliValues): Promise<number> {
       : async (prompt: string) => {
           if (!isConfigured()) {
             throw new Error(
-              "LLM not configured. Use local Ollama (default) or set REFLEX_LLM_PROVIDER and REFLEX_LLM_API_KEY.",
+              "No LLM provider configured. Run `reflex setup` to choose one, or set REFLEX_LLM_PROVIDER and REFLEX_LLM_API_KEY where needed.",
             );
           }
           return callLLM(prompt);
         },
-    providerLabel: codemodsOnly ? "codemod" : `${config.provider} (${config.model})`,
+    providerLabel: codemodsOnly ? "codemod" : `${config.provider ?? "none"} (${config.model ?? "no model"})`,
   });
 
   if (values.json) {

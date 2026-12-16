@@ -6,8 +6,8 @@
  * governor policy; every agent executes only through the Phase 2
  * verified patch loop. Propose-only is the default. Codemod-eligible
  * findings skip the LLM, so codemod categories work with no model
- * running; LLM specialists need local Ollama (default) or a
- * configured provider, and failure degrades to skipped-with-reason.
+ * running; LLM specialists need a provider chosen in
+ * `reflex setup`, and failure degrades to skipped-with-reason.
  */
 
 import { parseArgs } from "node:util";
@@ -74,8 +74,8 @@ failed, 2 usage error. Consistent with check (0/1/2) and patch
 Models: security and correctness use the large tier, the rest the
 small tier. Set REFLEX_SWARM_MODEL_SMALL / REFLEX_SWARM_MODEL_LARGE
 (or swarm.models in reflex.config.ts); unset tiers fall back to
-REFLEX_LLM_MODEL, then the provider default. Ollama is the default
-provider and runs fully locally.
+REFLEX_LLM_MODEL, then the chosen provider's suggested model.
+No provider is a default: run 'reflex setup' to choose one.
 `;
 
 export interface SwarmCliValues {
@@ -188,14 +188,14 @@ export async function runSwarmCli(values: SwarmCliValues): Promise<number> {
         : values["no-cross-project"] === true
           ? { crossProject: false }
           : undefined,
-    defaultModel: provider.model,
-    providerLabel: provider.provider,
+    defaultModel: provider.model ?? undefined,
+    providerLabel: provider.provider ?? "none",
     llmForRole: codemodsOnly
       ? undefined
       : (_role, model) => async (prompt: string) => {
           if (!isConfigured()) {
             throw new Error(
-              "LLM not configured. Use local Ollama (default) or set REFLEX_LLM_PROVIDER and REFLEX_LLM_API_KEY.",
+              "No LLM provider configured. Run `reflex setup` to choose one, or set REFLEX_LLM_PROVIDER and REFLEX_LLM_API_KEY where needed.",
             );
           }
           // Raw: the bounded, secret-redacted specialist prompt is the
@@ -207,7 +207,7 @@ export async function runSwarmCli(values: SwarmCliValues): Promise<number> {
       : async (prompt: string) => {
           if (!isConfigured()) {
             throw new Error(
-              "LLM not configured. Use local Ollama (default) or set REFLEX_LLM_PROVIDER and REFLEX_LLM_API_KEY.",
+              "No LLM provider configured. Run `reflex setup` to choose one, or set REFLEX_LLM_PROVIDER and REFLEX_LLM_API_KEY where needed.",
             );
           }
           return callLLM(prompt, { raw: true });

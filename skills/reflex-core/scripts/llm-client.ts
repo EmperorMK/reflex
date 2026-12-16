@@ -1,68 +1,82 @@
 #!/usr/bin/env bun
 /**
- * Reflex LLM Client v2 - Context-aware LLM calls
- * 
- * INJECTS MEMORY + CONTEXT INTO EVERY CALL
- * This is what makes Reflex autonomous and self-aware
+ * Reflex LLM Client: provider calls with optional context injection.
+ *
+ * No provider is forced. The user chooses one explicitly through
+ * `reflex setup`, the environment, or the install config (see
+ * provider.ts for precedence). With no provider configured, calls
+ * fail with a clear error naming `reflex setup`, and the rest of
+ * Reflex (sensing, codemods, memory) keeps working.
+ *
+ * Providers:
+ * - ollama: POST {endpoint}/api/generate, no key
+ * - openai: POST {endpoint}/chat/completions, Bearer key
+ * - anthropic: POST {endpoint}/messages, x-api-key
+ * - openai-compatible: chat completions shape at a custom base URL,
+ *   key optional
  */
 
 import { parseArgs } from "node:util";
 
-// Import context builder
 import { buildSystemContext, buildPrompt } from "./context.ts";
+import {
+  resolveProvider,
+  type LlmProvider,
+  type ProviderSource,
+} from "./provider.ts";
 
-// Detect default provider: explicit REFLEX_LLM_PROVIDER wins, else local Ollama.
-function detectDefaultProvider(): "ollama" | "openai" | "anthropic" {
-  const explicit = process.env.REFLEX_LLM_PROVIDER;
-  if (explicit === "ollama" || explicit === "openai" || explicit === "anthropic") {
-    return explicit;
-  }
-  // Local first: Ollama is the default, no hosted service required.
-  return "ollama";
+export interface LlmConfig {
+  /** Null when no provider is configured. Never a silent fallback. */
+  provider: LlmProvider | null;
+  explicitlyNone: boolean;
+  model: string | null;
+  endpoint: string | null;
+  /** From the environment only, never from a config file. */
+  apiKey: string;
+  configured: boolean;
+  source: ProviderSource;
+  unconfiguredReason: string | null;
+  maxTokens: number;
+  temperature: number;
 }
 
-// Configuration
-export function getConfig() {
-  const provider = detectDefaultProvider();
-  
-  const configs = {
-    openai: {
-      endpoint: process.env.REFLEX_LLM_ENDPOINT || process.env.OPENAI_API_BASE || "https://api.openai.com/v1",
-      apiKey: process.env.REFLEX_LLM_API_KEY || process.env.OPENAI_API_KEY || "",
-      model: process.env.REFLEX_LLM_MODEL || "gpt-4o",
-    },
-    anthropic: {
-      endpoint: process.env.REFLEX_LLM_ENDPOINT || "https://api.anthropic.com/v1",
-      apiKey: process.env.REFLEX_LLM_API_KEY || process.env.ANTHROPIC_API_KEY || "",
-      model: process.env.REFLEX_LLM_MODEL || "claude-sonnet-4-20250514",
-    },
-    ollama: {
-      endpoint: process.env.REFLEX_LLM_ENDPOINT || process.env.OLLAMA_HOST || "http://localhost:11434",
-      apiKey: "",
-      model: process.env.REFLEX_LLM_MODEL || "qwen2.5:3b",
-    },
-  };
-  
-  const config = configs[provider];
-  
+export function getConfig(env: NodeJS.ProcessEnv = process.env): LlmConfig {
+  const resolved = resolveProvider(env);
   return {
-    provider,
-    ...config,
-    maxTokens: parseInt(process.env.REFLEX_LLM_MAX_TOKENS || "4096", 10),
-    temperature: parseFloat(process.env.REFLEX_LLM_TEMPERATURE || "0.2"),
+    ...resolved,
+    maxTokens: parseInt(env.REFLEX_LLM_MAX_TOKENS || "4096", 10),
+    temperature: parseFloat(env.REFLEX_LLM_TEMPERATURE || "0.2"),
   };
 }
 
-export function isConfigured(): boolean {
-  const config = getConfig();
-  // Ollama runs locally and needs no API key.
-  if (config.provider === "ollama") return true;
-  return !!config.apiKey;
+export function isConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  return getConfig(env).configured;
+}
+
+/** Bounded error excerpt with any key material stripped. */
+function errorExcerpt(body: string, apiKey: string): string {
+  let text = body.slice(0, 500);
+  if (apiKey) text = text.split(apiKey).join("[redacted]");
+  return text.trim();
+}
+
+async function postJson(
+  url: string,
+  headers: Record<string, string>,
+  body: Record<string, unknown>,
+  fetchFn: typeof fetch,
+): Promise<Response> {
+  return fetchFn(url, {
+    method: "POST",
+    signal: AbortSignal.timeout(120_000),
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
 }
 
 /**
- * Call LLM with FULL CONTEXT INJECTION
- * This is the key function that makes Reflex autonomous
+ * Call the configured provider. `fetchFn` is injectable for tests;
+ * production uses the global fetch.
  */
 export async function callLLMWithContext(
   task: string,
@@ -80,100 +94,114 @@ export async function callLLMWithContext(
      * secret-redacted prompt is the whole prompt.
      */
     raw?: boolean;
-  }
+    fetchFn?: typeof fetch;
+    env?: NodeJS.ProcessEnv;
+  },
 ): Promise<string> {
-  const baseConfig = getConfig();
-  const config = options?.model ? { ...baseConfig, model: options.model } : baseConfig;
+  const base = getConfig(options?.env);
+  const config = options?.model ? { ...base, model: options.model } : base;
+  const fetchFn = options?.fetchFn ?? fetch;
 
-  if (!isConfigured()) {
-    throw new Error(`LLM not configured. Use local Ollama (default) or set REFLEX_LLM_PROVIDER and REFLEX_LLM_API_KEY.`);
+  if (!config.configured || !config.provider || !config.endpoint || !config.model) {
+    throw new Error(config.unconfiguredReason ?? "No LLM provider configured. Run `reflex setup`.");
   }
 
-  // Build context-aware prompt (unless raw: bounded specialist prompt)
   const prompt = options?.raw ? task : buildPrompt(task, projectPath);
-  
-  // Add custom context if provided
-  const fullPrompt = options?.customContext 
+  const fullPrompt = options?.customContext
     ? `${prompt}\n\n## Additional Context\n${options.customContext}`
     : prompt;
-  
-  // Ollama API format
+  const endpoint = config.endpoint.replace(/\/$/, "");
+
   if (config.provider === "ollama") {
-    const response = await fetch(`${config.endpoint}/api/generate`, {
-      method: "POST",
-      signal: AbortSignal.timeout(120_000),
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+    const response = await postJson(
+      `${endpoint}/api/generate`,
+      {},
+      {
         model: config.model,
         prompt: fullPrompt,
         stream: false,
-        options: {
-          temperature: config.temperature,
-          num_predict: config.maxTokens,
-        },
-      }),
-    });
-    
+        options: { temperature: config.temperature, num_predict: config.maxTokens },
+      },
+      fetchFn,
+    );
     if (!response.ok) {
-      throw new Error(`Ollama error: ${response.status}`);
+      throw new Error(
+        `Ollama error: ${response.status} ${errorExcerpt(await response.text(), config.apiKey)}`,
+      );
     }
-    
     const data = (await response.json()) as { response?: string };
     return data.response || "";
   }
-  
-  // Anthropic Messages API format
+
   if (config.provider === "anthropic") {
-    const response = await fetch(`${config.endpoint}/messages`, {
-      method: "POST",
-      signal: AbortSignal.timeout(120_000),
-      headers: {
-        "x-api-key": config.apiKey,
-        "anthropic-version": "2023-06-01",
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
+    const response = await postJson(
+      `${endpoint}/messages`,
+      { "x-api-key": config.apiKey, "anthropic-version": "2023-06-01" },
+      {
         model: config.model,
         max_tokens: config.maxTokens,
         temperature: config.temperature,
         messages: [{ role: "user", content: fullPrompt }],
-      }),
-    });
-
+      },
+      fetchFn,
+    );
     if (!response.ok) {
-      const error = await response.text();
-      throw new Error(`Anthropic API error: ${response.status} ${error}`);
+      throw new Error(
+        `Anthropic API error: ${response.status} ${errorExcerpt(await response.text(), config.apiKey)}`,
+      );
     }
-
-    const data = (await response.json()) as { content?: Array<{ type?: string; text?: string }> };
+    const data = (await response.json()) as {
+      content?: Array<{ type?: string; text?: string }>;
+    };
     return (data.content || [])
-      .filter((block: { type?: string; text?: string }) => block.type === "text")
-      .map((block: { text?: string }) => block.text ?? "")
+      .filter((block) => block.type === "text")
+      .map((block) => block.text ?? "")
       .join("");
   }
 
-  // OpenAI-compatible API format
-  const response = await fetch(`${config.endpoint}/chat/completions`, {
-    method: "POST",
-    signal: AbortSignal.timeout(120_000),
-    headers: {
-      "authorization": `Bearer ${config.apiKey}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      model: config.model,
-      messages: [{ role: "user", content: fullPrompt }],
-      max_tokens: config.maxTokens,
-      temperature: config.temperature,
-    }),
-  });
-  
-  if (!response.ok) {
-    const error = await response.text();
-    throw new Error(`OpenAI API error: ${response.status} ${error}`);
+  // OpenAI and OpenAI-compatible: chat completions shape. Newer
+  // OpenAI models require max_completion_tokens and reject max_tokens;
+  // some compatible servers only accept max_tokens. Send the modern
+  // field first, and on a 400 naming either field, retry once with
+  // max_tokens.
+  const headers: Record<string, string> = config.apiKey
+    ? { authorization: `Bearer ${config.apiKey}` }
+    : {};
+  const baseBody = {
+    model: config.model,
+    messages: [{ role: "user", content: fullPrompt }],
+    temperature: config.temperature,
+  };
+  let response = await postJson(
+    `${endpoint}/chat/completions`,
+    headers,
+    { ...baseBody, max_completion_tokens: config.maxTokens },
+    fetchFn,
+  );
+  if (response.status === 400) {
+    const bodyText = await response.text();
+    if (/max_completion_tokens|max_tokens/.test(bodyText)) {
+      response = await postJson(
+        `${endpoint}/chat/completions`,
+        headers,
+        { ...baseBody, max_tokens: config.maxTokens },
+        fetchFn,
+      );
+    } else {
+      throw new Error(
+        `${config.provider} API error: 400 ${errorExcerpt(bodyText, config.apiKey)}`,
+      );
+    }
   }
-  
-  const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
+  if (!response.ok) {
+    throw new Error(
+      `${config.provider} API error: ${response.status} ` +
+        errorExcerpt(await response.text(), config.apiKey),
+    );
+  }
+  const data = (await response.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
   return data.choices?.[0]?.message?.content || "";
 }
 
@@ -183,45 +211,43 @@ export async function callLLMWithContext(
  */
 export async function callLLM(
   prompt: string,
-  options?: { model?: string; raw?: boolean },
+  options?: { model?: string; raw?: boolean; fetchFn?: typeof fetch; env?: NodeJS.ProcessEnv },
 ): Promise<string> {
   return callLLMWithContext(prompt, undefined, {
     includeMemory: false,
     includeState: false,
     model: options?.model,
     raw: options?.raw,
+    fetchFn: options?.fetchFn,
+    env: options?.env,
   });
 }
 
-/**
- * Test connection
- */
-export async function testConnection(): Promise<{ success: boolean; message: string; model?: string }> {
-  const config = getConfig();
-  
+/** Test the configured provider with a tiny prompt. */
+export async function testConnection(
+  options?: { fetchFn?: typeof fetch; env?: NodeJS.ProcessEnv },
+): Promise<{ success: boolean; message: string; model?: string }> {
+  const config = getConfig(options?.env);
   try {
-    const response = await callLLM("Reply with exactly: REFLEX_LLM_OK");
-    
+    const response = await callLLM("Reply with exactly: REFLEX_LLM_OK", {
+      raw: true,
+      fetchFn: options?.fetchFn,
+      env: options?.env,
+    });
     if (response.includes("REFLEX_LLM_OK")) {
-      return { success: true, message: "OK", model: config.model };
+      return { success: true, message: "OK", model: config.model ?? undefined };
     }
-    
-    return { success: true, message: response.slice(0, 50), model: config.model };
+    return { success: true, message: response.slice(0, 50), model: config.model ?? undefined };
   } catch (e) {
     return { success: false, message: (e as Error).message };
   }
 }
 
-/**
- * Show current context (for debugging)
- */
+/** Show current context (for debugging). */
 export function showContext(projectPath?: string): string {
   return buildSystemContext(projectPath);
 }
 
-/**
- * Generate a fix proposal for a specific metric improvement
- */
 export async function generateFix(
   context: { metric: string; targetScore: number; constraints?: string[] },
   targetFile: string,
@@ -318,7 +344,7 @@ if (import.meta.main) {
   
   if (values.help) {
     console.log(`
-Reflex LLM Client v2 - Context-aware LLM calls
+Reflex LLM Client - calls the provider you chose in reflex setup
 
 Usage:
   bun llm-client.ts [options]
@@ -331,26 +357,25 @@ Options:
   --project <path>      Project path for context
   -h, --help            Show this help
 
-The key feature: EVERY LLM call gets injected with:
-- Reflex identity and capabilities
-- Current state (cycles, success rate)
-- Project context (if provided)
-- Recent incidents and learnings
-- Known risk patterns
-- Past decisions
-- Governor safety rules
-- What to do autonomously vs needs approval
+No provider is forced. Run 'reflex setup' to choose one, or set
+REFLEX_LLM_PROVIDER (ollama, openai, anthropic, openai-compatible).
+With no provider configured, sensing and codemods still work and
+LLM calls fail with a clear error.
 `);
     process.exit(0);
   }
   
   if (values.config) {
     const config = getConfig();
-    console.log("\\n📦 Reflex LLM Configuration:\\n");
-    console.log(`Provider:    ${config.provider}`);
-    console.log(`Model:       ${config.model}`);
-    console.log(`Endpoint:    ${config.endpoint}`);
-    console.log(`Configured:  ${isConfigured() ? "✅ Yes" : "❌ No API key"}`);
+    console.log("\nReflex LLM Configuration:\n");
+    console.log(`Provider:    ${config.provider ?? (config.explicitlyNone ? "none (chosen in setup)" : "not configured")}`);
+    console.log(`Source:      ${config.source}`);
+    console.log(`Model:       ${config.model ?? "-"}`);
+    console.log(`Endpoint:    ${config.endpoint ?? "-"}`);
+    console.log(`Configured:  ${config.configured ? "yes" : "no"}`);
+    if (!config.configured && config.unconfiguredReason) {
+      console.log(config.unconfiguredReason);
+    }
     console.log(`Max Tokens:  ${config.maxTokens}`);
     console.log(`Temperature: ${config.temperature}`);
     console.log();
@@ -358,13 +383,13 @@ The key feature: EVERY LLM call gets injected with:
   }
   
   if (values.context) {
-    console.log("\\n🧠 Context That Gets Injected:\\n");
+    console.log("\nContext that gets injected:\n");
     console.log(showContext(values.project as string));
     process.exit(0);
   }
   
   if (values.test) {
-    console.log("\\n🧪 Testing LLM connection...\\n");
+    console.log("\nTesting LLM connection...\n");
     const result = await testConnection();
     
     if (result.success) {

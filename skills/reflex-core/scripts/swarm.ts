@@ -14,8 +14,8 @@
  * Determinism: routing, dedupe, and ranking are pure functions of the
  * findings and config. Same input, same plan. Codemod-eligible
  * findings skip the LLM entirely, so a codemod-only swarm run needs
- * no model at all. LLM specialists need a reachable provider (local
- * Ollama by default); failure degrades to skipped-with-reason and no
+ * no model at all. LLM specialists need a reachable provider
+ * chosen in reflex setup; failure degrades to skipped-with-reason and no
  * writes, never a partial apply.
  */
 
@@ -294,7 +294,7 @@ export async function runSwarm(options: SwarmOptions): Promise<SwarmReceipt> {
         agent.skipKind = "llm";
         agent.reasons.push(
           "no LLM available for this specialist and no codemod applies; " +
-            "skipped with no writes. Start Ollama locally or configure a provider.",
+            "skipped with no writes. Run `reflex setup` to choose a provider.",
         );
         governor.log("skip", specialist.id, agent.reasons[0]);
         return;
@@ -442,10 +442,16 @@ export async function runSwarm(options: SwarmOptions): Promise<SwarmReceipt> {
         attempt.reasons.some((reason) => reason.startsWith("LLM call failed")),
       )
     ) {
-      // Specialist LLM failure degrades to skipped-with-reason.
+      // Specialist LLM failure degrades to skipped-with-reason. The
+      // underlying reason (for example no provider configured, run
+      // reflex setup) is surfaced, not buried in the patch receipt.
       agent.outcome = "skipped";
       agent.skipKind = "llm";
       agent.reasons.push("specialist LLM failed; skipped with no writes");
+      const failure = receipt.attempts
+        .flatMap((attempt) => attempt.reasons)
+        .find((reason) => reason.startsWith("LLM call failed"));
+      if (failure) agent.reasons.push(failure);
     } else {
       agent.outcome = "rejected";
     }

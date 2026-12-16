@@ -6,7 +6,7 @@
 
 **Your code's reflex. Quality on automatic.**
 
-Reflex is a fully local coding agent swarm in progress: it catches code errors and vulnerabilities and patches them, on your machine, with local models by default. Phase 0 (foundations and safety gates), Phase 1 (real sensing), Phase 2 (the verified patch loop), Phase 3 (swarm orchestration), Phase 4 (memory and learning), and Phase 5 (opt-in cross-project learning) are in place: deterministic local detectors produce structured findings, specialist agents per finding category work them under one governor policy, every patch is produced and verified in an isolated git worktree before it is proposed, proposals are the default, writing requires explicit approval, and no shell commands come from prescription or program files. Per-project outcome memory suppresses known false positives, adjusts ranking within bounded limits, and briefs specialists from local history; projects that opt in also share aggregate-only outcome records through a local global store, so a rule proven or declined in one repo informs ranking and suppression suggestions in another without any path, code, or reason crossing.
+Reflex is a coding agent swarm: it catches code errors and vulnerabilities and patches them, with the model provider you choose in `reflex setup`. No provider is forced: pick a local one and it runs fully on your machine, pick a hosted one, or pick none and use deterministic sensing and codemods only. (The GitHub About line about running fully on your machine describes that local option.) Phase 0 (foundations and safety gates), Phase 1 (real sensing), Phase 2 (the verified patch loop), Phase 3 (swarm orchestration), Phase 4 (memory and learning), and Phase 5 (opt-in cross-project learning) are in place: deterministic local detectors produce structured findings, specialist agents per finding category work them under one governor policy, every patch is produced and verified in an isolated git worktree before it is proposed, proposals are the default, writing requires explicit approval, and no shell commands come from prescription or program files. Per-project outcome memory suppresses known false positives, adjusts ranking within bounded limits, and briefs specialists from local history; projects that opt in also share aggregate-only outcome records through a local global store, so a rule proven or declined in one repo informs ranking and suppression suggestions in another without any path, code, or reason crossing.
 
 Your code fixes itself on reflex.
 
@@ -331,7 +331,7 @@ How one attempt works:
 
 1. **Isolation.** The patch is produced in a git worktree on a dedicated `reflex/*` branch, or in a copied temp tree when the project is not a git repo. A dirty working tree is refused unless `--allow-dirty` says to patch from HEAD. Your tree is never the scratch space.
 2. **Reproduce first.** Sensing re-runs in the isolation tree to confirm the targeted findings are present, and allowlisted verification commands (`bun-test`, `typecheck`, chosen by project signals or `--metric`) record a baseline. A failing baseline refuses unless `--allow-baseline-failure` judges regression as no-new-failures where failure counts are measurable.
-3. **Diff-only patches.** Mechanical codemods run first where they apply (hardcoded fallback secrets become env-only, empty catch blocks log the error), clearly labelled in the receipt. Otherwise the LLM (local Ollama by default) gets the findings and real file contents and must return a unified diff. Whole-file replacement and JSON output are rejected. Context lines must match exactly or the attempt aborts with nothing written. Blast radius is capped (5 files, 400 changed lines by default), paths stay inside the tree, and lockfiles, CI config, and secret files are off limits without `--allow-sensitive-files`.
+3. **Diff-only patches.** Mechanical codemods run first where they apply (hardcoded fallback secrets become env-only, empty catch blocks log the error), clearly labelled in the receipt. Otherwise the LLM (the provider you chose in `reflex setup`) gets the findings and real file contents and must return a unified diff. Whole-file replacement and JSON output are rejected. Context lines must match exactly or the attempt aborts with nothing written. Blast radius is capped (5 files, 400 changed lines by default), paths stay inside the tree, and lockfiles, CI config, and secret files are off limits without `--allow-sensitive-files`.
 4. **Verify after.** Sensing re-runs: at least one targeted finding group must be resolved and no new critical/high findings may appear. Verification commands re-run against baseline. Regression, new critical/high, failed context, or timeout rejects the patch; the worktree is discarded (or kept with `--keep-worktree`) and the original tree is untouched.
 5. **Approval tiers.** Default is propose-only: diff and receipt land in `.reflex/` and nothing is applied. `--apply` applies a verified diff only if it still applies cleanly to your current tree. Critical/high patches stay propose-only under `--apply` unless `--allow-critical-apply` is also passed. Config can opt into auto-applying verified low/medium mechanical codemod patches (`patch.autoApplyMechanical`); nothing else auto-applies.
 6. **Receipts.** Every attempt writes `.reflex/receipt-<id>.json`, a human summary `.reflex/receipt-<id>.md`, and the secret-redacted diff `.reflex/patch-<id>.diff`: findings targeted, baseline, per-attempt source (codemod name or model/provider), verification results, decision with reasons, and timestamps. Attempts are bounded (3 by default, capped at 5, plus a time budget), each from a clean isolation state, stopping at the first verified patch.
@@ -368,7 +368,7 @@ reflex swarm ./my-app --codemods-only              # no model needed
 reflex swarm ./my-app --apply                      # critical/high also need --allow-critical-apply
 ```
 
-Outcome learning across runs arrived in Phase 4, below. LLM specialists need a reachable model, local Ollama by default; when it is down, those agents degrade to skipped-with-reason and write nothing, while codemod categories still propose. The tests specialist cannot create new test files, because Phase 2 patches reject file creation; it unskips or fills in existing test files, and missing-test findings stay partial until a test file exists.
+Outcome learning across runs arrived in Phase 4, below. LLM specialists need a provider chosen in `reflex setup` and reachable; when it is down, those agents degrade to skipped-with-reason and write nothing, while codemod categories still propose. The tests specialist cannot create new test files, because Phase 2 patches reject file creation; it unskips or fills in existing test files, and missing-test findings stay partial until a test file exists.
 
 ### Memory and learning (Phase 4)
 
@@ -431,7 +431,7 @@ reflex memory global status          # global aggregate store
 
 **Privacy.** Local only, redacted, deletable. The store never leaves your machine, holds no secret values, and `reflex memory forget --yes` (or deleting `.reflex/memory/`) removes it completely, generated digest included. `suppressions.md` is a human-owned project file and is never deleted by forget. Empty memory prints empty, honestly.
 
-What is still not true: no CVE database (dependency risk stays a local heuristic), and LLM specialists still need a reachable model, local Ollama by default. Changed-line PR sensing covers line detectors only; type errors and dependency risk need a checkout and are unmeasured in the PR comment. Cross-project learning arrived in Phase 5, below, and is opt-in.
+What is still not true: no CVE database (dependency risk stays a local heuristic), and LLM specialists still need a provider chosen in `reflex setup` and reachable. Changed-line PR sensing covers line detectors only; type errors and dependency risk need a checkout and are unmeasured in the PR comment. Cross-project learning arrived in Phase 5, below, and is opt-in.
 
 ### Cross-project learning (Phase 5)
 
@@ -498,48 +498,62 @@ The original deep audit (5 critical, 12 high, 12 medium, 8 low) drove the phase 
 
 ---
 
-## LLM Integration
+## Provider setup
 
-Reflex supports multiple LLM backends:
-
-### Ollama (Local, Default)
-
-Reflex is local-first. With no configuration it uses Ollama on your own
-machine, no account and no API key:
+No provider is forced on you, and none is a default. Run setup and
+pick from every option; an empty answer never chooses for you:
 
 ```bash
-ollama pull qwen2.5:3b
-reflex introspect --project ./my-app
+reflex setup
 ```
 
-### BYO-Model
+| Option | What it is | Requirements |
+|---|---|---|
+| `ollama` | Local models on your own machine | No API key; Ollama running, a model pulled |
+| `openai` | OpenAI chat completions API | API key in the environment |
+| `anthropic` | Anthropic Messages API | API key in the environment |
+| `openai-compatible` | Any chat-completions-shaped server: LM Studio, vLLM, OpenRouter, Ollama /v1 | Base URL; key optional |
+| `none` | Deterministic sensing and mechanical codemods only | Nothing |
 
-Cloud providers are opt-in. Configure your own LLM:
+Setup asks for a model (a suggestion is shown, accept or replace it)
+and an endpoint (the standard one is prefilled, editable). The
+non-secret choice persists to `~/.reflex/config.json`
+(`$REFLEX_USER_CONFIG` overrides the path). API keys are never asked
+for and never stored: export the provider's key variable yourself.
+
+For scripts:
 
 ```bash
-# OpenAI
-export REFLEX_LLM_PROVIDER=openai
-export REFLEX_LLM_API_KEY=sk-xxx
-export REFLEX_LLM_MODEL=gpt-5.4
+reflex setup --provider ollama --yes
+reflex setup --provider openai-compatible --endpoint http://localhost:1234/v1 --model local-model
+reflex setup --provider none
+reflex setup --show   # effective choice, and where it came from
+```
 
-# Anthropic
-export REFLEX_LLM_PROVIDER=anthropic
-export REFLEX_LLM_API_KEY=sk-ant-xxx
-export REFLEX_LLM_MODEL=claude-opus-4-6
+`--quick` requires `--provider`; it never picks one for you.
 
-# Ollama (local, this is the default)
-export REFLEX_LLM_PROVIDER=ollama
-export REFLEX_LLM_MODEL=qwen2.5:3b
+Precedence, highest first: environment (`REFLEX_LLM_PROVIDER`,
+`REFLEX_LLM_MODEL`, `REFLEX_LLM_ENDPOINT`, keys), then the user
+config written by setup, then the install `reflex.config.ts`, then
+unset.
+
+```bash
+# Environment equivalents, if you prefer them to setup
+export REFLEX_LLM_PROVIDER=openai        # or anthropic, ollama, openai-compatible, none
+export OPENAI_API_KEY=...                # or ANTHROPIC_API_KEY / REFLEX_LLM_API_KEY
+export REFLEX_LLM_MODEL=gpt-4o
+export REFLEX_LLM_ENDPOINT=https://api.openai.com/v1
 
 # Swarm specialist tiers (optional; fall back to REFLEX_LLM_MODEL)
 export REFLEX_SWARM_MODEL_SMALL=qwen2.5:3b
 export REFLEX_SWARM_MODEL_LARGE=qwen2.5:14b
-
-# Custom OpenAI-compatible endpoint
-export REFLEX_LLM_PROVIDER=openai
-export REFLEX_LLM_ENDPOINT=https://my-api.com/v1
-export REFLEX_LLM_API_KEY=xxx
 ```
+
+With no provider configured (unset, or `none`), `reflex check`,
+prescribe, memory, webhook sensing, and mechanical codemods work
+fully. Swarm and patch LLM specialists are skipped with a reason
+naming `reflex setup`, and exit codes are unchanged. Nothing
+auto-starts or assumes a local model server.
 
 ---
 
@@ -547,7 +561,8 @@ export REFLEX_LLM_API_KEY=xxx
 
 ```bash
 # === SETUP ===
-reflex setup                      # Interactive setup wizard
+reflex setup                      # Choose an LLM provider (all options, no default)
+reflex setup --show               # Show effective provider and its source
 reflex llm --config               # Show LLM configuration
 reflex llm --test                 # Test LLM connection
 
@@ -770,7 +785,7 @@ Exit code is 1 here, because critical and high findings exist. Add `--json` for 
 - **Bun** v1.0+ (runtime) — [Install](https://bun.sh) | Works on Windows, Mac, Linux
 - **TypeScript** (for type analysis)
 - **Git** (for snapshots/rollback)
-- **LLM** (local Ollama by default, or OpenAI / Anthropic if you opt in)
+- **LLM** (optional; choose a provider with `reflex setup`, or none)
 
 ---
 
