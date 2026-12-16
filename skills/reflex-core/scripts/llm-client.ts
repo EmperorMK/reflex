@@ -161,9 +161,10 @@ export async function callLLMWithContext(
 
   // OpenAI and OpenAI-compatible: chat completions shape. Newer
   // OpenAI models require max_completion_tokens and reject max_tokens;
-  // some compatible servers only accept max_tokens. Send the modern
-  // field first, and on a 400 naming either field, retry once with
-  // max_tokens.
+  // some compatible servers only accept max_tokens. Some models also
+  // accept only temperature 1 and reject any other value. Send the
+  // modern field first, and on a 400 naming a field, retry once with
+  // the compatible shape: max_tokens and/or temperature 1.
   const headers: Record<string, string> = config.apiKey
     ? { authorization: `Bearer ${config.apiKey}` }
     : {};
@@ -180,11 +181,19 @@ export async function callLLMWithContext(
   );
   if (response.status === 400) {
     const bodyText = await response.text();
-    if (/max_completion_tokens|max_tokens/.test(bodyText)) {
+    const tokenFieldRejected = /max_completion_tokens|max_tokens/.test(bodyText);
+    const temperatureRejected = /temperature/.test(bodyText);
+    if (tokenFieldRejected || temperatureRejected) {
       response = await postJson(
         `${endpoint}/chat/completions`,
         headers,
-        { ...baseBody, max_tokens: config.maxTokens },
+        {
+          ...baseBody,
+          ...(temperatureRejected ? { temperature: 1 } : {}),
+          ...(tokenFieldRejected
+            ? { max_tokens: config.maxTokens }
+            : { max_completion_tokens: config.maxTokens }),
+        },
         fetchFn,
       );
     } else {

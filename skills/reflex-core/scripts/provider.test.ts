@@ -194,6 +194,37 @@ describe("mock fetch provider shapes", () => {
     expect(headers.authorization).toBeUndefined();
   });
 
+  it("retries with temperature 1 on a 400 naming temperature", async () => {
+    let count = 0;
+    const { calls, fetchFn } = mockFetch(() => {
+      count++;
+      return count === 1
+        ? new Response(
+            JSON.stringify({
+              error: {
+                message: "Unsupported value: 'temperature' must be 1.",
+                type: "invalid_request_error",
+                code: "unsupported_value",
+                param: "temperature",
+              },
+            }),
+            { status: 400 },
+          )
+        : json({ choices: [{ message: { content: "ok" } }] });
+    });
+    const out = await callLLM("hi", {
+      raw: true,
+      fetchFn,
+      env: { ...env, REFLEX_LLM_PROVIDER: "openai-compatible", REFLEX_LLM_ENDPOINT: "http://localhost:1234/v1" },
+    });
+    expect(out).toBe("ok");
+    expect(calls.length).toBe(2);
+    const retry = JSON.parse(calls[1].init.body as string);
+    expect(retry.temperature).toBe(1);
+    expect(retry.max_completion_tokens).toBe(4096);
+    expect(retry.max_tokens).toBeUndefined();
+  });
+
   it("anthropic posts Messages shape with x-api-key", async () => {
     const { calls, fetchFn } = mockFetch(() =>
       json({ content: [{ type: "text", text: "ok" }] }),
