@@ -38,7 +38,7 @@ Options:
   -h, --help               Show this help
 
 LLM Configuration:
-  REFLEX_LLM_PROVIDER    Provider: openai, anthropic, ollama, zo
+  REFLEX_LLM_PROVIDER    Provider: ollama (default, local), openai, anthropic
   REFLEX_LLM_API_KEY     API key for external providers
   REFLEX_LLM_MODEL       Model name override
 

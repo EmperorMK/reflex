@@ -2,11 +2,11 @@ name: Reflex Quality Bot
 url: https://github.com/EmperorMK/reflex
 hook_attributes:
   active: true
-  url: https://georgeo.zo.space/api/reflex-webhook
+  url: http://localhost:8787/api/reflex-webhook
 redirect_url: https://github.com/EmperorMK/reflex
 setup_url: https://github.com/EmperorMK/reflex#setup
 setup_on_update: true
-description: Automated code quality checks on every PR. Diagnoses 10 health metrics, posts quality diffs, and suggests fixes.
+description: Local PR reviewability checks computed on your own machine from PR size, churn, description, and file list. Runs with bun run webhook, no hosted service.
 public: true
 default_events:
   - pull_request

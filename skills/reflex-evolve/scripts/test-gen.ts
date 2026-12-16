@@ -13,6 +13,7 @@ import { parseArgs } from "node:util";
 import { existsSync, readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, join, basename, dirname, relative } from "node:path";
 import { execSync } from "node:child_process";
+import { callLLM } from "../lib/llm-client.ts";
 
 const { values } = parseArgs({
   options: {
@@ -165,21 +166,9 @@ REQUIREMENTS:
 
 OUTPUT ONLY THE TEST CODE, no explanations.`;
 
-  // Call LLM
-  const response = await fetch("https://api.zo.computer/zo/ask", {
-    method: "POST",
-    headers: {
-      "authorization": process.env.ZO_CLIENT_IDENTITY_TOKEN || "",
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      input: prompt,
-      model_name: "byok:8d5a353d-a103-4997-b8b5-5e306976a3d8",
-    }),
-  });
-
-  const data = await response.json();
-  let testCode = data.output || "";
+  // Call LLM via the shared local-first client (Ollama by default,
+  // or REFLEX_LLM_PROVIDER plus REFLEX_LLM_API_KEY for cloud providers).
+  let testCode = await callLLM(prompt);
   
   // Clean up - remove markdown code fences if present
   testCode = testCode.replace(/^```typescript\n?/i, "").replace(/\n?```$/m, "");

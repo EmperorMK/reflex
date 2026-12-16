@@ -207,9 +207,10 @@ reflex ask "fix the problems"
 ```
 Just describe what you want. No flags, no commands to memorize.
 
-### 3. GitHub Webhook (Teams)
-Connect your repo → Automatic PR analysis.
-See: [GitHub App Setup](#github-app--pr-quality-checks)
+### 3. GitHub Webhook (Teams, local server)
+Run the PR webhook on your own machine with `bun run webhook`, then point
+your repo webhook at your own URL or tunnel. No hosted Reflex service.
+See: [github-app/README.md](github-app/README.md)
 
 
 ## CLI Reference
@@ -346,18 +347,19 @@ Reflex won't destroy your codebase:
 
 Reflex supports multiple LLM backends:
 
-### Zo Computer (Native)
+### Ollama (Local, Default)
 
-When running inside Zo Computer, Reflex auto-detects your model:
+Reflex is local-first. With no configuration it uses Ollama on your own
+machine, no account and no API key:
 
 ```bash
-# Zero configuration needed
+ollama pull qwen2.5:3b
 reflex introspect --project ./my-app
 ```
 
 ### BYO-Model
 
-Configure your own LLM:
+Cloud providers are opt-in. Configure your own LLM:
 
 ```bash
 # OpenAI
@@ -370,12 +372,12 @@ export REFLEX_LLM_PROVIDER=anthropic
 export REFLEX_LLM_API_KEY=sk-ant-xxx
 export REFLEX_LLM_MODEL=claude-opus-4-6
 
-# Ollama (local)
+# Ollama (local, this is the default)
 export REFLEX_LLM_PROVIDER=ollama
-export REFLEX_LLM_MODEL=qwen3.5:27b
+export REFLEX_LLM_MODEL=qwen2.5:3b
 
-# Custom endpoint
-export REFLEX_LLM_PROVIDER=custom
+# Custom OpenAI-compatible endpoint
+export REFLEX_LLM_PROVIDER=openai
 export REFLEX_LLM_ENDPOINT=https://my-api.com/v1
 export REFLEX_LLM_API_KEY=xxx
 ```
@@ -493,7 +495,7 @@ reflex introspect --project ./my-app
 
 ## Skill Reference
 
-Reflex is built as modular Zo Skills:
+Reflex is built as modular skills that run locally with Bun:
 
 | Skill | Purpose |
 |-------|---------|
@@ -606,7 +608,7 @@ Recommendation: Run 'reflex prescribe' to generate improvement plan
 - **Bun** v1.0+ (runtime) — [Install](https://bun.sh) | Works on Windows, Mac, Linux
 - **TypeScript** (for type analysis)
 - **Git** (for snapshots/rollback)
-- **LLM API** (OpenAI, Anthropic, Ollama, or Zo native)
+- **LLM** (local Ollama by default, or OpenAI / Anthropic if you opt in)
 
 ---
 
@@ -620,9 +622,8 @@ Reflex was inspired by and borrows concepts from:
 - **[BugBunny.ai](https://bugbunny.ai)** — Autonomous security testing, simulation before merge, production incident learning
 - **[CodeRabbit](https://coderabbit.ai)** — AI code review patterns, PR analysis, risk scoring
 - **[karpathy/autoresearch](https://github.com/karpathy)** — Single-metric optimization loop concept
-- **[Zo Computer](https://zocomputer.com)** — Native runtime environment, Zo Skills architecture
 
-Built with ❤️ for the Zo community.
+Built to run fully on your own machine.
 
 ---
 

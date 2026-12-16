@@ -33,7 +33,7 @@ describe("wizard.ts", () => {
         name: "test-app",
         type: "web",
         language: "typescript",
-        llmProvider: "zo",
+        llmProvider: "ollama",
         autoFix: true,
         notifications: {},
       });
@@ -42,7 +42,7 @@ describe("wizard.ts", () => {
       expect(config).toContain("name: test-app");
       expect(config).toContain("type: web");
       expect(config).toContain("language: typescript");
-      expect(config).toContain("provider: zo");
+      expect(config).toContain("provider: ollama");
       expect(config).toContain("auto-fix: enabled");
     });
 
@@ -68,7 +68,7 @@ describe("wizard.ts", () => {
         name: "test-app",
         type: "web",
         language: "typescript",
-        llmProvider: "zo",
+        llmProvider: "ollama",
         autoFix: true,
         notifications: {
           slack: "https://hooks.slack.com/test",
@@ -101,7 +101,7 @@ describe("wizard.ts", () => {
 
       // Mock the question to return default values
       mockRl.question.mockImplementationOnce(() => Promise.resolve("web"));
-      mockRl.question.mockImplementationOnce(() => Promise.resolve("zo"));
+      mockRl.question.mockImplementationOnce(() => Promise.resolve("ollama"));
       mockRl.question.mockImplementationOnce(() => Promise.resolve("y"));
 
       // This will fail because we can't fully mock the readline interface
@@ -122,7 +122,7 @@ describe("wizard.ts", () => {
         name: "test-app",
         type: "web",
         language: "typescript",
-        llmProvider: "zo",
+        llmProvider: "ollama",
         autoFix: true,
         notifications: {},
       });
@@ -140,7 +140,7 @@ describe("wizard.ts", () => {
         name: "test-app",
         type: "web",
         language: "javascript",
-        llmProvider: "zo",
+        llmProvider: "ollama",
         autoFix: true,
         notifications: {},
       });

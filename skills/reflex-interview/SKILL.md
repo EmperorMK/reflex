@@ -16,7 +16,7 @@ Socratic dialogue that surfaces ambiguity before a single line of code is writte
 bun reflex interview score --request "Add rate limiting to the API"
 
 # Interactive interview (in conversation)
-# Zo runs this automatically when you describe a feature
+# Reflex runs this locally when you describe a feature
 ```
 
 ## How It Works
@@ -31,13 +31,13 @@ bun reflex interview score --request "Add rate limiting to the API"
 ```
 You: "Add rate limiting to the API"
 
-Zo: "Rate limiting on which endpoints? All, or specific ones like /api/chat?"
+Reflex: "Rate limiting on which endpoints? All, or specific ones like /api/chat?"
     "What's the rate limit? Per-IP, per-user, per-API-key?"
     "What happens when exceeded? 429 with retry-after, or custom response?"
 
 (After 5-8 questions, clarity ≥ 80%)
 
-Zo: "Requirements clear. Generating seed spec..."
+Reflex: "Requirements clear. Generating seed spec..."
     → outputs seed-rate-limiting.yaml
 ```
 

@@ -22,14 +22,9 @@ echo -e "${GREEN}Reflex Installer${NC}"
 echo "=============================="
 echo ""
 
-# Detect environment
-if [ -n "$ZO_CLIENT_IDENTITY_TOKEN" ]; then
-  echo -e "${GREEN}Running inside Zo Computer${NC}"
-  SKILLS_DIR="${REFLEX_SKILLS_DIR:-$HOME/Skills}"
-else
-  echo "Installing to standalone Bun environment"
-  SKILLS_DIR="${REFLEX_SKILLS_DIR:-$(pwd)/Skills}"
-fi
+# Local install only: Reflex runs on your machine with Bun.
+echo "Installing to standalone Bun environment"
+SKILLS_DIR="${REFLEX_SKILLS_DIR:-$(pwd)/Skills}"
 
 # Create directories
 mkdir -p "$SKILLS_DIR"
@@ -76,7 +71,8 @@ echo "  bun cli/index.ts --help"
 echo "  bun cli/index.ts check --project /path/to/app"
 echo ""
 echo "LLM configuration:"
-echo "  export REFLEX_LLM_PROVIDER=openai    # or anthropic, ollama, zo"
+echo "  # Default LLM is local Ollama, no key needed. Optional cloud providers:"
+echo "  export REFLEX_LLM_PROVIDER=openai    # or anthropic"
 echo "  export REFLEX_LLM_API_KEY=sk-..."
 echo ""
 echo "GitHub URL support:"

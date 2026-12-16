@@ -38,6 +38,6 @@ Each iteration is logged. If a fix causes regression, it's reverted and the loop
 export REFLEX_LLM_PROVIDER=openai
 export REFLEX_LLM_API_KEY=sk-...
 
-# Or use Zo native (auto-detected)
-# No config needed when running in Zo Computer
+# Or use local Ollama, which is the default and needs no config
+# export REFLEX_LLM_PROVIDER=ollama
 ```

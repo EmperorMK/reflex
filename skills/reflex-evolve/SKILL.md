@@ -1,6 +1,6 @@
 ---
 name: reflex-evolve
-description: Executes prescriptions from reflex-prescribe. Runs fixes via reflex-loop or script mode. Captures pre/post scorecards, reverts on regression. Supports BYO-Model or Zo native LLM.
+description: Executes prescriptions from reflex-prescribe. Runs fixes via reflex-loop or script mode. Captures pre/post scorecards, reverts on regression. Local Ollama by default, BYO-Model for cloud providers.
 ---
 
 # Reflex Evolve
@@ -20,7 +20,7 @@ export REFLEX_LLM_PROVIDER=openai
 export REFLEX_LLM_API_KEY=sk-...
 bun reflex evolve --prescription rx-test-coverage.json
 
-# Using Zo native (auto-detected)
+# Using local Ollama (the default, no key needed)
 bun reflex evolve --prescription rx-test-coverage.json
 ```
 
@@ -30,10 +30,10 @@ Reflex supports two paths:
 
 | Path | How It Works |
 |------|--------------|
+| **Local (default)** | Ollama on your machine, no key needed |
 | **BYO-Model** | Set `REFLEX_LLM_PROVIDER` + `REFLEX_LLM_API_KEY` |
-| **Zo Native** | Auto-detects `ZO_CLIENT_IDENTITY_TOKEN` and uses current model |
 
-Supported providers: `openai`, `anthropic`, `ollama`, `zo`
+Supported providers: `ollama` (default), `openai`, `anthropic`
 
 ## Safety Features
 
@@ -50,7 +50,7 @@ Supported providers: `openai`, `anthropic`, `ollama`, `zo`
 ╠════════════════════════════════════════════════════════╣
 ║  Prescription: rx-test-coverage-expansion               ║
 ║  Mode: autofix-loop                                     ║
-║  LLM: zo (byok:8d5a353d-...)                           ║
+║  LLM: ollama (qwen2.5:3b, local)                       ║
 ╠════════════════════════════════════════════════════════╣
 ║  BEFORE        →  AFTER                                 ║
 ║  testCoverage: 45% → 78% (+33pts)                      ║

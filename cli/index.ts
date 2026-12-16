@@ -79,7 +79,7 @@ Options:
   --help, -h      Show command-specific help
 
 Environment:
-  REFLEX_LLM_PROVIDER    LLM provider: openai, anthropic, ollama, zo
+  REFLEX_LLM_PROVIDER    LLM provider: ollama (default, local), openai, anthropic
   REFLEX_LLM_API_KEY     API key for external providers
   REFLEX_LLM_MODEL       Model name override
   REFLEX_SEEDS_DIR       Prescription output directory

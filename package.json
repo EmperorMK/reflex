@@ -9,6 +9,7 @@
   "main": "./cli/index.ts",
   "files": [
     "cli/",
+    "github-app/",
     "skills/",
     "reflex.config.ts",
     "reflex-logo.svg",
@@ -29,7 +30,8 @@
     "fix": "bun run cli/index.ts fix",
     "security": "bun run cli/index.ts security",
     "plan": "bun run cli/index.ts plan",
-    "test": "bun test"
+    "test": "bun test",
+    "webhook": "bun run github-app/src/server.ts"
   },
   "keywords": [
     "reflex",

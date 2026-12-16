@@ -1,135 +1,90 @@
-# Reflex GitHub Bot
+# Reflex PR Webhook (local)
 
-Automated code quality checks on every PR.
+Automated PR reviewability checks that run entirely on your own machine.
+There is no hosted Reflex service and no third-party space in the loop.
+The server is plain Bun (`Bun.serve`), with no framework and no extra
+dependencies.
 
-## Quick Start (Personal Token)
+## What it computes
 
-For individual use, you can set up the bot with a personal access token:
+A deterministic score from real pull request data only:
 
-### 1. Create a Personal Access Token
+- PR size (changed files) and line churn (additions and deletions)
+- Whether the PR has a substantive description
+- With a GitHub token: the real PR file list, for test files touched,
+  docs touched, and config or CI files touched
 
-Go to GitHub Settings → Developer settings → Personal access tokens → Fine-grained tokens
+These are reviewability signals, not a full code analysis, and the comment
+says so. Same payload in, same score out. No invented metrics.
 
-Create a token with these permissions:
-- **Contents**: Read
-- **Pull requests**: Read and Write
-- **Metadata**: Read
+## Run it locally
 
-### 2. Deploy the Webhook
+From the repo root:
 
-The webhook handler is already deployed at:
+```bash
+export REFLEX_GITHUB_WEBHOOK_SECRET="choose-a-long-random-secret"
+bun run webhook
 ```
-https://georgeo.zo.space/api/reflex-webhook
+
+The server listens on `127.0.0.1:8787` by default. Override with `HOST`
+and `PORT` if you need to. It refuses to start without
+`REFLEX_GITHUB_WEBHOOK_SECRET`, and unsigned or badly signed requests get
+401. There is no fallback secret.
+
+Check it is up:
+
+```bash
+curl http://127.0.0.1:8787/health
 ```
 
-### 3. Create a Repository Webhook
+Optional, to post the scorecard as a PR comment and use file-level
+signals, set a token that stays in your local environment:
 
-Go to your repo → Settings → Webhooks → Add webhook
+```bash
+export REFLEX_GITHUB_TOKEN="your-token"
+```
 
-- **Payload URL**: `https://georgeo.zo.space/api/reflex-webhook`
+Use a fine-grained token scoped to the repositories you want, with
+Contents read, Pull requests read and write, and Metadata read. Without a
+token the server still accepts signed events and returns the
+payload-only analysis as JSON, it just does not post a comment.
+
+## Point GitHub at your server
+
+GitHub cannot reach `localhost`. If you want real GitHub events, expose
+your local server through a tunnel or public URL that you control, then
+create a repository webhook (Settings, Webhooks, Add webhook) or a
+GitHub App using `manifest.yml`, with:
+
+- **Payload URL**: `https://your-own-url/api/reflex-webhook`
+  (the manifest ships `http://localhost:8787/api/reflex-webhook` as a
+  placeholder, replace it with your URL)
 - **Content type**: `application/json`
-- **Secret**: Generate a random string, save it
-- **Events**: Select "Let me select individual events" → Check "Pull requests"
-- **Active**: Yes
-
-### 4. Configure Secrets
-
-In Zo Computer Settings → Advanced, add:
-
-```
-REFLEX_GITHUB_WEBHOOK_SECRET=your-webhook-secret
-REFLEX_GITHUB_APP_TOKEN=your-personal-access-token
-```
-
-### 5. Open a PR
-
-Create a pull request and watch the bot comment with quality analysis!
-
----
-
-## Full GitHub App Setup (Organizations)
-
-For organization-wide use, register as a GitHub App:
-
-### 1. Register the App
-
-Visit: `https://github.com/settings/apps/new`
-
-Use the manifest from `manifest.yml` or fill in:
-- **Name**: Reflex Quality Bot
-- **Webhook URL**: `https://georgeo.zo.space/api/reflex-webhook`
-- **Webhook secret**: Generate and save
-- **Permissions**:
-  - Contents: Read
-  - Pull requests: Write
-  - Checks: Write
+- **Secret**: the same value as `REFLEX_GITHUB_WEBHOOK_SECRET`
 - **Events**: Pull requests
 
-### 2. Generate Private Key
+Your secrets live only in your local environment and in GitHub's webhook
+settings. Nothing is sent to a Reflex-hosted endpoint, because there
+isn't one.
 
-After creating the app, generate a private key and save the PEM file.
-
-### 3. Install the App
-
-Install the app on your repositories.
-
-### 4. Configure Secrets
-
-```
-REFLEX_GITHUB_WEBHOOK_SECRET=your-webhook-secret
-REFLEX_GITHUB_APP_ID=your-app-id
-REFLEX_GITHUB_APP_PRIVATE_KEY=your-pem-content
-```
-
----
-
-## Comment Format
+## Comment format
 
 ```markdown
-## ⚡ Reflex Quality Check
+## Reflex PR check (local)
 
-**Score: 78/100** (+6)
+**Score: 82/100**
 
-| Metric | Value | Status |
-|--------|-------|--------|
-| Type Integrity | 89% | ✓ |
-| Test Coverage | 72% | ⚠ |
-| Code Complexity | 12 avg | ✓ |
-| Security Posture | 0 issues | ✓ |
-| Dependency Health | 100% | ✓ |
-| Code Consistency | 94% | ✓ |
-| Build Performance | 1.2s | ✓ |
-| Documentation Health | 67% | ⚠ |
-| Error Handling | 85% | ✓ |
-| Architectural Health | 78% | ⚠ |
+Payload-only analysis, computed locally from PR size, churn, and
+description. Set REFLEX_GITHUB_TOKEN on your local server for file-level
+signals. These are reviewability signals, not a full code analysis.
 
----
-_Powered by [Reflex](https://github.com/EmperorMK/reflex)_
+| Signal | Value | Score |
+|--------|-------|-------|
+| PR size | 4 changed files | 100 |
+| Line churn | +120 / -30 | 100 |
+| Description | title and body present | 100 |
 ```
 
 ---
 
-## API Endpoint
-
-### POST /api/reflex-webhook
-
-Handles GitHub webhook events.
-
-**Headers:**
-- `X-GitHub-Event`: Event type
-- `X-GitHub-Delivery`: Unique delivery ID
-- `X-Hub-Signature-256`: HMAC signature
-
-**Events Handled:**
-- `pull_request.opened`
-- `pull_request.synchronize`
-- `pull_request.reopened`
-
-**Response:**
-```json
-{
-  "status": "success",
-  "score": 78,
-  "pr": 42
-}
-```
+_Powered by [Reflex](https://github.com/EmperorMK/reflex), running locally._

@@ -93,11 +93,11 @@ async function runWizard(): Promise<void> {
   // Project type
   if (values.quick) {
     config.type = "web";
-    config.llmProvider = "zo";
+    config.llmProvider = "ollama";
     config.autoFix = true;
   } else {
     config.type = await question("Project type? (web/api/cli/library) ") || "web";
-    config.llmProvider = await question("LLM provider? (zo/openai/anthropic/ollama) [default: zo] ") || "zo";
+    config.llmProvider = await question("LLM provider? (ollama/openai/anthropic) [default: ollama, local] ") || "ollama";
     const autoFixAnswer = await question("Enable auto-fix for safe playbooks? (y/n) [default: y] ");
     config.autoFix = autoFixAnswer.toLowerCase() !== "n";
   }

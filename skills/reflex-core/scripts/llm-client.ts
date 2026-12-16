@@ -18,22 +18,19 @@ import {
   ReflexState
 } from "./context.ts";
 
-// Detect default provider
-function detectDefaultProvider(): "openai" | "anthropic" | "ollama" | "zo" {
-  if (process.env.ZO_CLIENT_IDENTITY_TOKEN) return "zo";
-  if (process.env.REFLEX_LLM_PROVIDER) {
-    return process.env.REFLEX_LLM_PROVIDER as "openai" | "anthropic" | "ollama" | "zo";
+// Detect default provider: explicit REFLEX_LLM_PROVIDER wins, else local Ollama.
+function detectDefaultProvider(): "ollama" | "openai" | "anthropic" {
+  const explicit = process.env.REFLEX_LLM_PROVIDER;
+  if (explicit === "ollama" || explicit === "openai" || explicit === "anthropic") {
+    return explicit;
   }
-  if (process.env.ANTHROPIC_API_KEY) return "anthropic";
-  if (process.env.OLLAMA_HOST || process.env.REFLEX_LLM_ENDPOINT?.includes("localhost")) {
-    return "ollama";
-  }
-  return "openai";
+  // Local first: Ollama is the default, no hosted service required.
+  return "ollama";
 }
 
 // Configuration
 export function getConfig() {
-  const provider = process.env.REFLEX_LLM_PROVIDER || detectDefaultProvider();
+  const provider = detectDefaultProvider();
   
   const configs = {
     openai: {
@@ -51,14 +48,9 @@ export function getConfig() {
       apiKey: "",
       model: process.env.REFLEX_LLM_MODEL || "qwen2.5:3b",
     },
-    zo: {
-      endpoint: process.env.REFLEX_LLM_ENDPOINT || "https://api.zo.computer/zo/ask",
-      apiKey: process.env.ZO_CLIENT_IDENTITY_TOKEN || "",
-      model: process.env.REFLEX_LLM_MODEL || "byok:8d5a353d-a103-4997-b8b5-5e306976a3d8",
-    },
   };
   
-  const config = configs[provider as keyof typeof configs] || configs.openai;
+  const config = configs[provider];
   
   return {
     provider,
@@ -70,9 +62,8 @@ export function getConfig() {
 
 export function isConfigured(): boolean {
   const config = getConfig();
-  if (config.provider === "zo" || config.provider === "ollama") {
-    return !!config.apiKey;
-  }
+  // Ollama runs locally and needs no API key.
+  if (config.provider === "ollama") return true;
   return !!config.apiKey;
 }
 
@@ -93,7 +84,7 @@ export async function callLLMWithContext(
   const config = getConfig();
   
   if (!isConfigured()) {
-    throw new Error(`LLM not configured. Set REFLEX_LLM_PROVIDER and REFLEX_LLM_API_KEY.`);
+    throw new Error(`LLM not configured. Use local Ollama (default) or set REFLEX_LLM_PROVIDER and REFLEX_LLM_API_KEY.`);
   }
   
   // Build context-aware prompt
@@ -103,28 +94,6 @@ export async function callLLMWithContext(
   const fullPrompt = options?.customContext 
     ? `${prompt}\n\n## Additional Context\n${options.customContext}`
     : prompt;
-  
-  // Zo API format
-  if (config.provider === "zo") {
-    const response = await fetch(config.endpoint, {
-      method: "POST",
-      headers: {
-        "authorization": config.apiKey,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        input: fullPrompt,
-        model_name: config.model,
-      }),
-    });
-    
-    if (!response.ok) {
-      throw new Error(`Zo API error: ${response.status}`);
-    }
-    
-    const data = await response.json();
-    return data.output || data.content || "";
-  }
   
   // Ollama API format
   if (config.provider === "ollama") {
@@ -150,6 +119,35 @@ export async function callLLMWithContext(
     return data.response || "";
   }
   
+  // Anthropic Messages API format
+  if (config.provider === "anthropic") {
+    const response = await fetch(`${config.endpoint}/messages`, {
+      method: "POST",
+      headers: {
+        "x-api-key": config.apiKey,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model: config.model,
+        max_tokens: config.maxTokens,
+        temperature: config.temperature,
+        messages: [{ role: "user", content: fullPrompt }],
+      }),
+    });
+
+    if (!response.ok) {
+      const error = await response.text();
+      throw new Error(`Anthropic API error: ${response.status} ${error}`);
+    }
+
+    const data = await response.json();
+    return (data.content || [])
+      .filter((block: any) => block.type === "text")
+      .map((block: any) => block.text)
+      .join("");
+  }
+
   // OpenAI-compatible API format
   const response = await fetch(`${config.endpoint}/chat/completions`, {
     method: "POST",
