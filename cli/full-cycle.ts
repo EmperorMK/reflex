@@ -61,7 +61,7 @@ Options:
 Process:
   1. Introspect - Deterministic findings (unmeasured categories listed)
   2. Prescribe - Select a playbook prescription
-  3. Evolve - Dry-run proposal by default; writes only with --apply
+  3. Patch - Verified patch loop, propose-only by default; --apply writes a verified patch
   4. Verify - Re-introspect after an applied cycle
 
 Without --apply nothing in the target project is modified.
@@ -179,57 +179,40 @@ while (cycleCount < maxCycles && improved) {
   console.log(`Auto-approve: ${prescription.autoApprove ? "Yes" : "No"}`);
   
   const apply = (values.apply as boolean) && !dryRun;
-  if (apply && !prescription.autoApprove) {
-    console.log("\nGovernor: prescription is not auto-approved; --apply still requires");
-    console.log("you to review the dry-run proposal first. Running proposal only.");
+
+  // Step 3: Verified patch loop (propose-only unless --apply)
+  console.log("\n--- Step 3: Patch (verified loop) ---\n");
+  const patchArgs = [
+    "--prescription", prescriptionPath,
+    "--project", project,
+    "--json",
+  ];
+  if (apply) patchArgs.push("--apply");
+  const patchResult = runScript("reflex-evolve", "patch.ts", patchArgs, true);
+  let receipt: { decision?: string; decisionReasons?: string[]; receiptPath?: string } = {};
+  try {
+    receipt = JSON.parse(patchResult.stdout) as typeof receipt;
+  } catch {
+    console.log(patchResult.stdout);
+    if (patchResult.stderr) console.error(patchResult.stderr);
   }
-  
-  // Step 3: Evolve
-  console.log("\n--- Step 3: Evolve ---\n");
-  
-  if (!apply) {
-    console.log("Dry run (default): generating proposal, writing nothing in the project");
-    const proposalResult = runScript("reflex-evolve", "evolve.ts", [
-      "--prescription", prescriptionPath,
-      "--project", project,
-      "--output", join(tempDir, `proposal-${cycleCount}.json`),
-    ], true);
-    console.log(proposalResult.stdout);
-    if (proposalResult.exitCode !== 0) console.error(proposalResult.stderr);
-    console.log("\nProposed fix:");
-    console.log(`  Playbook: ${prescription.playbookName}`);
-    console.log(`  Target: ${prescription.goal}`);
-    console.log(`  Files: ${prescription.targetFiles?.join(", ") || "N/A"}`);
+  console.log(`Patch decision: ${receipt.decision ?? "unknown"}`);
+  for (const reason of receipt.decisionReasons ?? []) console.log(`  ${reason}`);
+  if (receipt.receiptPath) console.log(`Receipt: ${receipt.receiptPath}`);
+
+  if (receipt.decision !== "applied") {
     improved = false;
   } else {
-    const evolveResult = runScript("reflex-evolve", "evolve.ts", [
-      "--prescription", prescriptionPath,
-      "--project", project,
-      "--apply",
-    ], true);
-    
-    if (evolveResult.exitCode !== 0) {
-      console.error("Evolve failed:", evolveResult.stderr);
-      improved = false;
-      break;
-    }
-    
-    console.log(evolveResult.stdout);
-    
     // Step 4: Verify (re-introspect)
     console.log("\n--- Step 4: Verify ---\n");
-    
-    const verifyScorecardPath = join(tempDir, `scorecard-${cycleCount}-verify.json`);
     const verifyResult = runScript("reflex-introspect", "introspect.ts", [
       "--project", project,
       "--json",
     ]);
-    
     if (verifyResult.exitCode !== 0) {
       console.error("Verify failed:", verifyResult.stderr);
       break;
     }
-    
     let verifyScorecard: { compositeScore: number };
     try {
       verifyScorecard = JSON.parse(verifyResult.stdout);
@@ -237,22 +220,14 @@ while (cycleCount < maxCycles && improved) {
       console.error("Failed to parse verify output");
       break;
     }
-    
     const delta = verifyScorecard.compositeScore - scorecard.compositeScore;
-    
     console.log(`Previous score: ${scorecard.compositeScore}`);
     console.log(`New score: ${verifyScorecard.compositeScore}`);
     console.log(`Delta: ${delta >= 0 ? "+" : ""}${delta}`);
-    
-    if (delta < -2) {
-      console.log("\nRegression detected (>2 point drop). Evolve backups are preserved");
-      console.log("under .reflex-backup/ in the project; restore from there to revert.");
-      console.log("Full-cycle does not silently claim a revert it did not perform.");
-      improved = false;
-    } else if (delta > 0) {
+    if (delta > 0) {
       console.log("\nImprovement confirmed. Continuing...");
     } else {
-      console.log("\nNo change. Stopping.");
+      console.log("\nNo score change. Stopping.");
       improved = false;
     }
   }

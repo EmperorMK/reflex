@@ -22,4 +22,13 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 8787,
   },
+  patch: {
+    maxAttempts: 3,
+    maxChangedLines: 400,
+    timeBudgetMs: 600_000,
+    // Verified low/medium codemod patches still need --apply unless
+    // this is turned on. Critical/high are always propose-only
+    // without an explicit CLI flag.
+    autoApplyMechanical: false,
+  },
 });

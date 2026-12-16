@@ -44,6 +44,7 @@ export interface RunResult {
   stdout: string;
   stderr: string;
   status: number;
+  timedOut?: boolean;
 }
 
 /**
@@ -67,6 +68,7 @@ export function runFile(
     stdout: result.stdout ?? "",
     stderr: result.stderr ?? "",
     status: result.status ?? 1,
+    timedOut: (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT",
   };
 }
 
@@ -99,14 +101,14 @@ export const ALLOWLISTED_METRICS: Record<string, { file: string; args: string[] 
   typecheck: { file: "bun", args: ["run", "typecheck"] },
 };
 
-export function runAllowlistedMetric(name: string, cwd: string): RunResult {
+export function runAllowlistedMetric(name: string, cwd: string, timeoutMs = 180_000): RunResult {
   const metric = ALLOWLISTED_METRICS[name];
   if (!metric) {
     throw new Error(
       `Metric "${name}" is not allowlisted. Allowed: ${Object.keys(ALLOWLISTED_METRICS).join(", ")}`,
     );
   }
-  return runFile(metric.file, metric.args, { cwd, timeoutMs: 180_000 });
+  return runFile(metric.file, metric.args, { cwd, timeoutMs });
 }
 
 export interface GitHubRef {

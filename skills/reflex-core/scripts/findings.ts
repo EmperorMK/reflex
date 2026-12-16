@@ -194,6 +194,12 @@ const SECRET_TEXT_PATTERNS: Array<{ pattern: RegExp; replacement: (match: string
     replacement: (_m, prefix: string, v: string) => `${prefix}${redactSecretValue(v)}`,
   },
   {
+    // Env fallback literals: process.env.API_SECRET || "literal"
+    pattern: /((?:process\.env\.[A-Za-z0-9_]+|[A-Za-z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|PRIVATE|AUTH)[A-Za-z0-9_]*)\s*(?:\|\||\?\?)\s*["'`])([^"'`]{4,})(["'`])/gi,
+    replacement: (_m, prefix: string, v: string, suffix: string) =>
+      `${prefix}${redactSecretValue(v)}${suffix}`,
+  },
+  {
     pattern: /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)([^@\s/]{4,})(@)/gi,
     replacement: (_m, prefix: string, v: string, suffix: string) =>
       `${prefix}${redactSecretValue(v)}${suffix}`,

@@ -1,43 +1,37 @@
 ---
 name: reflex-loop
-description: Autonomous single-metric code optimization loop. Iteratively improves code until target metric reached or max attempts. Uses LLM to generate targeted fixes.
+description: Single-file verified patch loop. Findings in one file are patched in isolation, verified against an allowlisted metric baseline, and proposed with a receipt. Propose-only by default, local Ollama by default.
 ---
 
 # Reflex Loop
 
-Iterate until better.
-
-Single-metric optimization engine. Given a target metric and threshold, it repeatedly generates and applies fixes until the goal is reached or attempts exhausted.
+The single-file surface of the Phase 2 verified patch loop.
 
 ## Usage
 
 ```bash
-# Loop on specific metric
-bun reflex loop --metric testCoverage --target 80 --project ./my-app
+# Propose a verified patch for one file
+reflex loop --file src/app.ts --metric bun-test --project ./my-app
 
-# With constraints
-bun reflex loop --metric typeSafety --target 95 \
-  --constraint "no type: any" \
-  --constraint "preserve runtime behavior"
+# Apply it once verified (critical/high also need the second flag)
+reflex loop --file src/app.ts --metric typecheck --project ./my-app --apply
+
+# Program file (goal, target files, constraints, allowlisted metric;
+# bash blocks are ignored, never executed)
+reflex loop --program program.md --project ./my-app
 ```
 
-## How It Works
+## How it works
 
-1. **Measure** — Run metric, capture current value
-2. **Plan** — LLM generates targeted fix for specific files
-3. **Apply** — Write the fix to target files
-4. **Verify** — Re-run metric, check improvement
-5. **Loop** — If not at target, iterate
+1. **Sense** the target file for real findings.
+2. **Isolate** in a git worktree (or temp copy) and record the
+   baseline: findings present plus the allowlisted metric result.
+3. **Patch** with a codemod where one applies, otherwise an LLM
+   unified diff. Whole-file output is rejected.
+4. **Verify** findings resolved, no new critical/high, metric held
+   against baseline. Attempts are bounded and stop at the first
+   verified patch.
+5. **Propose or apply** under the approval tiers, with a
+   secret-redacted receipt in `.reflex/` either way.
 
-Each iteration is logged. If a fix causes regression, it's reverted and the loop continues with a different approach.
-
-## Configuration
-
-```bash
-# LLM Provider (required for fix generation)
-export REFLEX_LLM_PROVIDER=openai
-export REFLEX_LLM_API_KEY=sk-...
-
-# Or use local Ollama, which is the default and needs no config
-# export REFLEX_LLM_PROVIDER=ollama
-```
+Local Ollama is the default provider and needs no configuration.

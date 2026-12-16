@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Autofix Loop - single-metric optimization, Phase 0 safety gates.
+ * Autofix Loop - single-metric optimization on the Phase 2 verified patch loop.
  *
  * - Target file must resolve inside the project (no absolute or ../ escapes).
  * - The metric is an allowlisted name (bun-test, typecheck), never a
@@ -13,11 +13,14 @@
  */
 
 import { parseArgs } from "node:util";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { generateFix, getConfig, isConfigured } from "../lib/llm-client.ts";
+import { callLLM, getConfig, isConfigured } from "../lib/llm-client.ts";
+import { makeFinding, type Finding } from "../../reflex-core/scripts/findings.ts";
+import { senseProject } from "../../reflex-core/scripts/sensing.ts";
+import { runPatchLoop } from "../../reflex-core/scripts/patch.ts";
 import {
-  ALLOWLISTED_METRICS, resolveInside, runAllowlistedMetric,
+  ALLOWLISTED_METRICS, resolveInside,
 } from "../../reflex-core/scripts/safety.ts";
 
 export interface ProgramSpec {
@@ -55,11 +58,6 @@ export function parseProgram(content: string): ProgramSpec {
   };
 }
 
-function metricScore(metricName: string, projectPath: string): number {
-  const result = runAllowlistedMetric(metricName, projectPath);
-  return result.status === 0 ? 100 : 0;
-}
-
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
@@ -70,6 +68,9 @@ async function main(): Promise<void> {
       file: { type: "string", short: "f" },
       "max-attempts": { type: "string", default: "3" },
       apply: { type: "boolean", default: false },
+      "allow-critical-apply": { type: "boolean", default: false },
+      "allow-dirty": { type: "boolean", default: false },
+      "allow-baseline-failure": { type: "boolean", default: true },
       json: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -79,45 +80,35 @@ async function main(): Promise<void> {
 
   if (values.help) {
     console.log(`
-Autofix Loop - single-metric optimization (dry-run by default)
+Autofix Loop - verified patch loop for one file (propose-only by default)
 
 Usage:
   bun autofix.ts --file <path> [--metric bun-test|typecheck] [--apply]
 
+The loop runs in an isolated worktree (or temp copy), accepts only
+unified diffs, verifies findings and the allowlisted metric against
+baseline, and writes receipts to .reflex/. Dry-run maps to
+propose-only; --apply writes only a verified patch.
+
 Options:
-  -p, --program <file>    Program definition file (goal, target files,
-                          constraints, and a Metric naming an allowlisted
-                          metric; bash blocks are ignored, never executed)
+  -p, --program <file>    Program definition (bash blocks ignored)
   -d, --project <dir>     Project directory
-  -t, --target <score>    Target score (default: 100)
   -m, --metric <name>     Allowlisted metric: ${Object.keys(ALLOWLISTED_METRICS).join(", ")}
   -f, --file <path>       Target file inside the project
-  --max-attempts <n>      Max iterations (default: 3, capped at 10)
-  --apply                 Write changes. Without it, dry-run proposal only.
-  --json                  Output as JSON
+  --max-attempts <n>      Max attempts (default: 3, capped at 5)
+  --apply                 Apply the verified patch
+  --allow-critical-apply  Allow --apply for critical/high findings
+  --json                  Output the receipt as JSON
   -h, --help              Show this help
 `);
     return;
   }
 
   const projectPath = resolve((values.project as string) || process.cwd());
-  const apply = values.apply as boolean;
-  const maxAttempts = Math.min(
-    10,
-    Math.max(1, parseInt(values["max-attempts"] as string, 10) || 3),
-  );
-
-  if (!isConfigured()) {
-    console.error("LLM not configured. Use local Ollama (default) or set REFLEX_LLM_PROVIDER and REFLEX_LLM_API_KEY.");
-    process.exitCode = 1;
-    return;
-  }
-  const config = getConfig();
-
   let metricName = (values.metric as string) || "bun-test";
-  let targetScore = parseInt((values.target as string) || "100", 10) || 100;
   let targetFile = (values.file as string) || "";
   let constraints: string[] = [];
+  let goal = `Improve ${metricName} by fixing findings in the target file`;
 
   if (values.program) {
     const program = parseProgram(readFileSync(values.program as string, "utf-8"));
@@ -125,11 +116,9 @@ Options:
       console.error("Warning: bash block in program.md is ignored and will never be executed.");
     }
     if (program.metricName) metricName = program.metricName;
-    if (!values.target && program.target) {
-      targetScore = parseInt(program.target, 10) || targetScore;
-    }
     if (!targetFile) targetFile = program.targetFiles[0] ?? "";
     constraints = program.constraints;
+    if (program.goal) goal = program.goal;
   }
 
   if (!(metricName in ALLOWLISTED_METRICS)) {
@@ -144,7 +133,6 @@ Options:
     process.exitCode = 1;
     return;
   }
-
   let filePath: string;
   try {
     filePath = resolveInside(projectPath, targetFile);
@@ -159,100 +147,55 @@ Options:
     return;
   }
 
-  const originalContent = readFileSync(filePath, "utf-8");
-  let currentScore = metricScore(metricName, projectPath);
-  const baselineScore = currentScore;
-  let attempts = 0;
-
-  if (!values.json) {
-    console.log(`\nAutofix Loop (${apply ? "APPLY" : "dry-run"})`);
-    console.log(`  Metric: ${metricName} (allowlisted, pass=100 fail=0)`);
-    console.log(`  Target: ${targetScore}, baseline: ${baselineScore}`);
-    console.log(`  File: ${targetFile}`);
-    console.log(`  Provider: ${config.provider}\n`);
+  let findings: Finding[] = senseProject(projectPath).findings.filter(
+    (f) => f.file === targetFile && f.severity !== "info",
+  );
+  if (findings.length === 0) {
+    findings = [makeFinding({
+      rule: "autofix-metric-goal",
+      category: "maintainability",
+      severity: "low",
+      file: targetFile,
+      line: 1,
+      message: goal,
+      evidence: `metric ${metricName}`,
+      confidence: "low",
+      source: "autofix",
+    })];
   }
 
-  while (attempts < maxAttempts && currentScore < targetScore) {
-    attempts++;
-    const currentContent = readFileSync(filePath, "utf-8");
-
-    let proposal;
-    try {
-      proposal = await generateFix(
-        { metric: metricName, targetScore, constraints },
-        targetFile,
-        currentContent,
-        metricName,
-        targetScore,
-      );
-    } catch (error) {
-      console.error(`  Proposal aborted, no file written: ${(error as Error).message}`);
-      break;
-    }
-
-    const change = proposal.files[0]?.changes[0];
-    if (!change) {
-      console.error("  Proposal had no change; aborting without writing.");
-      break;
-    }
-    let newContent: string;
-    if (change.type === "replace" && change.oldContent) {
-      if (!currentContent.includes(change.oldContent)) {
-        console.error("  Proposal oldContent not found in file; aborting without writing.");
-        break;
+  const config = getConfig();
+  const receipt = await runPatchLoop({
+    project: projectPath,
+    findings,
+    goal,
+    constraints,
+    targetFiles: [targetFile],
+    apply: values.apply as boolean,
+    allowCriticalApply: values["allow-critical-apply"] as boolean,
+    allowDirty: values["allow-dirty"] as boolean,
+    // Autofix exists to fix a failing metric, so baseline failure is
+    // judged as no-new-failures rather than a refusal.
+    allowBaselineFailure: true,
+    maxAttempts: Math.min(5, Math.max(1, parseInt(values["max-attempts"] as string, 10) || 3)),
+    verifyMetrics: [metricName],
+    llm: async (prompt: string) => {
+      if (!isConfigured()) {
+        throw new Error("LLM not configured. Use local Ollama (default) or set REFLEX_LLM_PROVIDER and REFLEX_LLM_API_KEY.");
       }
-      newContent = currentContent.replace(change.oldContent, change.newContent);
-    } else if (change.type === "insert" && change.location?.after) {
-      const idx = currentContent.indexOf(change.location.after);
-      if (idx === -1) {
-        console.error("  Proposal insert anchor not found; aborting without writing.");
-        break;
-      }
-      newContent =
-        currentContent.slice(0, idx + change.location.after.length) +
-        "\n" + change.newContent +
-        currentContent.slice(idx + change.location.after.length);
-    } else {
-      console.error("  Proposal change shape not accepted in Phase 0; aborting without writing.");
-      break;
-    }
+      return callLLM(prompt);
+    },
+    providerLabel: `${config.provider} (${config.model})`,
+  });
 
-    if (!apply) {
-      console.log(`  Dry run proposal: ${proposal.description}`);
-      console.log(`  Would change ${targetFile} (${currentContent.length} -> ${newContent.length} bytes). Re-run with --apply to write.`);
-      break;
-    }
-
-    writeFileSync(filePath, newContent);
-    const newScore = metricScore(metricName, projectPath);
-    if (!values.json) console.log(`  Attempt ${attempts}: score ${currentScore} -> ${newScore}`);
-    if (newScore < currentScore) {
-      writeFileSync(filePath, currentContent);
-      console.log("  Regression: restored previous content.");
-      break;
-    }
-    currentScore = newScore;
-    if (newScore === baselineScore && attempts >= maxAttempts) break;
+  if (values.json) {
+    console.log(JSON.stringify(receipt, null, 2));
+  } else {
+    console.log(`\nAutofix: ${receipt.decision.toUpperCase()}`);
+    for (const reason of receipt.decisionReasons) console.log(`  ${reason}`);
+    console.log(`  Receipt: ${receipt.receiptPath}\n`);
   }
-
-  const result = {
-    success: currentScore >= targetScore,
-    applied: apply,
-    metric: metricName,
-    baselineScore,
-    finalScore: currentScore,
-    targetScore,
-    attempts,
-    provider: config.provider,
-    model: config.model,
-  };
-  if (values.json) console.log(JSON.stringify(result, null, 2));
-  else console.log(`\nFinal: ${currentScore} (baseline ${baselineScore}), attempts ${attempts}\n`);
-
-  if (apply && currentScore < baselineScore) {
-    writeFileSync(filePath, originalContent);
-  }
-  process.exitCode = result.success || !apply ? 0 : 1;
+  process.exitCode = receipt.decision === "rejected" ? 1 : 0;
 }
 
 if (import.meta.main) {

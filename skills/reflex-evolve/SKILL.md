@@ -1,64 +1,43 @@
 ---
 name: reflex-evolve
-description: Executes prescriptions from reflex-prescribe. Runs fixes via reflex-loop or script mode. Captures pre/post scorecards, reverts on regression. Local Ollama by default, BYO-Model for cloud providers.
+description: Runs prescriptions through the Phase 2 verified patch loop. Isolated worktree, diff-only patches, baseline and after verification, receipts in .reflex/. Propose-only by default. Local Ollama by default, BYO-Model for cloud providers.
 ---
 
 # Reflex Evolve
 
-Your code's healing response.
-
-Executes the prescription and measures the result. If the fix makes things worse, it automatically reverts. If the fix succeeds, it logs the improvement and moves on.
+Executes a prescription from reflex-prescribe through the verified
+patch loop (`reflex patch` is the same loop without a prescription).
 
 ## Usage
 
 ```bash
-# Execute a prescription
-bun reflex evolve --prescription Seeds/reflex/rx-*.json
+# Propose a verified patch (default, writes nothing in your tree)
+reflex evolve --prescription rx.json --project ./my-app
 
-# With LLM provider (BYO-Model)
-export REFLEX_LLM_PROVIDER=openai
-export REFLEX_LLM_API_KEY=sk-...
-bun reflex evolve --prescription rx-test-coverage.json
+# Apply a verified patch (critical/high also need the second flag)
+reflex evolve --prescription rx.json --project ./my-app --apply
+reflex evolve --prescription rx.json --project ./my-app --apply --allow-critical-apply
 
-# Using local Ollama (the default, no key needed)
-bun reflex evolve --prescription rx-test-coverage.json
+# Mechanical codemods only, no LLM
+reflex evolve --prescription rx.json --project ./my-app --codemods-only
 ```
 
-## LLM Integration
+## How it works
 
-Reflex supports two paths:
+1. **Isolation**: git worktree on a `reflex/*` branch, or a temp copy
+   for non-git projects. Dirty trees are refused unless `--allow-dirty`.
+2. **Reproduce first**: sensing confirms the targeted findings, and
+   allowlisted verification (`bun-test`, `typecheck`) records a baseline.
+3. **Diff-only patch**: codemods first where they apply (fallback
+   secrets, empty catch blocks), otherwise the LLM must return a
+   unified diff. Whole-file output is rejected, context must match
+   exactly, blast radius is capped, sensitive files are off limits.
+4. **Verify**: targeted findings resolved, no new critical/high,
+   verification held against baseline. Regression rejects the patch
+   and your tree stays untouched.
+5. **Receipt**: every attempt writes `.reflex/receipt-<id>.json`, a
+   human summary, and the secret-redacted diff.
 
-| Path | How It Works |
-|------|--------------|
-| **Local (default)** | Ollama on your machine, no key needed |
-| **BYO-Model** | Set `REFLEX_LLM_PROVIDER` + `REFLEX_LLM_API_KEY` |
-
-Supported providers: `ollama` (default), `openai`, `anthropic`
-
-## Safety Features
-
-- **Pre-execution backup** — Creates `.reflex-backup/` before changes
-- **Regression detection** — Reverts if metric drops >2%
-- **Blast radius limit** — Max 10 files per cycle
-- **Audit trail** — Every change logged with diff
-
-## Output
-
-```
-╔════════════════════════════════════════════════════════╗
-║  REFLEX EVOLUTION REPORT                                ║
-╠════════════════════════════════════════════════════════╣
-║  Prescription: rx-test-coverage-expansion               ║
-║  Mode: autofix-loop                                     ║
-║  LLM: ollama (qwen2.5:3b, local)                       ║
-╠════════════════════════════════════════════════════════╣
-║  BEFORE        →  AFTER                                 ║
-║  testCoverage: 45% → 78% (+33pts)                      ║
-║  typeSafety:   92% → 92% (no change)                   ║
-║  complexity:   12  → 11  (-1)                          ║
-╠════════════════════════════════════════════════════════╣
-║  RESULT: ✅ IMPROVED                                    ║
-║  Files changed: 8                                       ║
-║  Tests added: 23                                        ║
-╚════════════════════════════════════════════════════════╝
-```
+`autoApprove` and `metricCommand` inside a prescription grant and
+execute nothing. Supported providers: `ollama` (default, local),
+`openai`, `anthropic`.

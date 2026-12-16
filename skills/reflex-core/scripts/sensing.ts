@@ -90,7 +90,7 @@ const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
 
 const SKIP_DIRS = new Set([
   "node_modules", ".git", "dist", "build", "vendor", "coverage",
-  ".reflex-backup", ".next", ".turbo", "target", "__pycache__", ".cache",
+  ".reflex-backup", ".reflex", ".next", ".turbo", "target", "__pycache__", ".cache",
 ]);
 
 const CODE_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]);

@@ -21,6 +21,7 @@
     "introspect": "bun run skills/reflex-introspect/scripts/introspect.ts",
     "prescribe": "bun run skills/reflex-prescribe/scripts/prescribe.ts",
     "evolve": "bun run skills/reflex-evolve/scripts/evolve.ts",
+    "patch": "bun run skills/reflex-evolve/scripts/patch.ts",
     "interview": "bun run skills/reflex-interview/scripts/interview.ts",
     "eval": "bun run skills/reflex-eval/scripts/evaluate.ts",
     "unstuck": "bun run skills/reflex-unstuck/scripts/unstuck.ts",

@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Reflex Evolve - prescription executor, Phase 0 safety gates.
+ * Reflex Evolve - prescription executor on the Phase 2 verified patch loop.
  *
  * Default is dry-run: validate the prescription, build a proposal
  * prompt from the real target file contents, and write a proposal
@@ -15,14 +15,9 @@
  */
 
 import { parseArgs } from "node:util";
-import {
-  copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync,
-} from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
-import { callLLMWithContext, getConfig, isConfigured } from "../../reflex-core/scripts/llm-client.ts";
-import {
-  ALLOWLISTED_METRICS, resolveInside, runAllowlistedMetric,
-} from "../../reflex-core/scripts/safety.ts";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { resolveInside } from "../../reflex-core/scripts/safety.ts";
 
 export interface Prescription {
   id?: string;
@@ -121,29 +116,9 @@ Target: ${prescription.targetValue ?? "unknown"}
 Target files with their current contents:
 ${sections.join("\n\n")}
 
-Output ONLY a JSON object:
-{"files": [{"path": "<relative path from the list above>", "content": "<full new file content>"}]}
-Only include files you actually change. Do not invent paths.`;
-}
-
-function parseProposal(response: string, projectPath: string, allowed: string[]): Array<{ path: string; content: string }> {
-  const match = response.match(/\{[\s\S]*\}/);
-  if (!match) throw new Error("LLM proposal was not valid JSON; aborting without writing");
-  const parsed = JSON.parse(match[0]) as { files?: Array<{ path?: unknown; content?: unknown }> };
-  if (!Array.isArray(parsed.files) || parsed.files.length === 0) {
-    throw new Error("LLM proposal has no files; aborting without writing");
-  }
-  const allowedSet = new Set(allowed);
-  return parsed.files.map((file) => {
-    if (typeof file.path !== "string" || typeof file.content !== "string") {
-      throw new Error("LLM proposal has a malformed file entry; aborting without writing");
-    }
-    const contained = resolveInside(projectPath, file.path);
-    if (!allowedSet.has(contained)) {
-      throw new Error(`LLM proposal targets a file outside the prescription: ${file.path}`);
-    }
-    return { path: contained, content: file.content };
-  });
+Output ONLY a unified diff (--- a/path, +++ b/path, @@ hunks with exact context).
+Only include files you actually change. Do not invent paths. Whole-file
+replacement and JSON output are rejected.`;
 }
 
 async function main(): Promise<void> {
@@ -156,6 +131,11 @@ async function main(): Promise<void> {
       approve: { type: "boolean", default: false },
       output: { type: "string" },
       verbose: { type: "boolean", default: false },
+      "allow-critical-apply": { type: "boolean", default: false },
+      "allow-dirty": { type: "boolean", default: false },
+      "allow-baseline-failure": { type: "boolean", default: false },
+      "keep-worktree": { type: "boolean", default: false },
+      "codemods-only": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
     strict: false,
@@ -163,27 +143,21 @@ async function main(): Promise<void> {
 
   if (values.help) {
     console.log(`
-Reflex Evolve - prescription executor (dry-run by default)
+Reflex Evolve - prescription executor (verified patch loop, propose-only by default)
 
 Usage:
   reflex evolve --prescription <file> [--project <dir>] [--apply]
 
-Options:
-  --prescription <file>  Path to prescription JSON (schema-validated)
-  -p, --project <dir>    Target project (default: current directory)
-  --apply                Actually write changes. Without this flag the
-                         run is a dry-run proposal and writes nothing
-                         in the project.
-  --output <file>        Proposal artifact path (dry-run)
-  --verbose              Show detailed output
-  -h, --help             Show this help
+The prescription runs through the Phase 2 patch loop: isolated git
+worktree (or temp copy), diff-only patches, baseline and after
+verification, receipts in .reflex/. Dry-run maps to propose-only.
+--apply writes only a verified patch, and critical/high patches
+also need --allow-critical-apply.
 
 Safety:
   - autoApprove inside a prescription grants nothing.
   - metricCommand inside a prescription is ignored, never executed.
-    Only metricName naming an allowlisted metric (${Object.keys(ALLOWLISTED_METRICS).join(", ")}) may run.
-  - Writes target only prescribed files inside the project, capped by
-    blast radius, with backups preserved under .reflex-backup/.
+  - Whole-file replacement output is rejected.
 `);
     return;
   }
@@ -194,144 +168,22 @@ Safety:
     process.exitCode = 1;
     return;
   }
-  if (!existsSync(prescriptionPath)) {
-    console.error(`Error: Prescription not found: ${prescriptionPath}`);
-    process.exitCode = 1;
-    return;
-  }
-
-  const projectPath = resolve(values.project as string);
-  const apply = values.apply as boolean;
-
-  let prescription: Prescription;
-  try {
-    prescription = validatePrescription(JSON.parse(readFileSync(prescriptionPath, "utf-8")));
-  } catch (error) {
-    console.error(`Invalid prescription: ${(error as Error).message}`);
-    process.exitCode = 1;
-    return;
-  }
-
-  if ("metricCommand" in prescription) {
-    console.error("Warning: prescription.metricCommand is ignored and will never be executed.");
-  }
-  if (prescription.autoApprove) {
-    console.error("Note: prescription.autoApprove grants nothing; --apply is the only approval.");
-  }
-
-  const cap = Math.min(
-    prescription.governorRules?.blastRadius ?? 5,
-    parseInt(process.env.REFLEX_MAX_FILES_PER_CYCLE ?? "5", 10) || 5,
-  );
-
-  let targetFiles: string[];
-  try {
-    targetFiles = expandTargetFiles(projectPath, prescription.targetFiles, cap);
-  } catch (error) {
-    console.error((error as Error).message);
-    process.exitCode = 1;
-    return;
-  }
-  if (targetFiles.length === 0) {
-    console.error("No prescribed target files exist inside the project. Nothing to do.");
-    process.exitCode = 1;
-    return;
-  }
-
-  console.log(`Prescription: ${basename(prescriptionPath)}`);
-  console.log(`Metric: ${prescription.metric}`);
-  console.log(`Mode: ${apply ? "APPLY (explicit --apply)" : "dry-run proposal (default)"}`);
-  console.log(`Target files (${targetFiles.length}/${cap}):`);
-  for (const file of targetFiles) console.log(`  - ${relative(projectPath, file)}`);
-
-  if (!isConfigured()) {
-    console.error("LLM not configured. Use local Ollama (default) or set REFLEX_LLM_PROVIDER and REFLEX_LLM_API_KEY.");
-    process.exitCode = 1;
-    return;
-  }
-  const config = getConfig();
-  console.log(`LLM: ${config.provider} (${config.model})`);
-
-  const prompt = generateFixPrompt(prescription, projectPath, targetFiles);
-  let response: string;
-  try {
-    response = await callLLMWithContext(prompt, projectPath);
-  } catch (error) {
-    console.error(
-      `LLM call failed (${config.provider} at ${config.endpoint}): ${(error as Error).message}. ` +
-        "No project files were modified. Start Ollama locally or set REFLEX_LLM_PROVIDER and REFLEX_LLM_API_KEY.",
-    );
-    process.exitCode = 1;
-    return;
-  }
-
-  let proposal: Array<{ path: string; content: string }>;
-  try {
-    proposal = parseProposal(response, projectPath, targetFiles);
-  } catch (error) {
-    console.error((error as Error).message);
-    process.exitCode = 1;
-    return;
-  }
-
-  const artifact = {
-    prescription: prescription.id ?? basename(prescriptionPath),
-    generated: new Date().toISOString(),
-    applied: apply,
-    files: proposal.map((f) => ({
-      path: relative(projectPath, f.path),
-      beforeBytes: readFileSync(f.path, "utf-8").length,
-      afterBytes: f.content.length,
-      content: f.content,
-    })),
-  };
-
-  if (!apply) {
-    const outputPath = (values.output as string) || resolve(process.cwd(), "reflex-proposal.json");
-    writeFileSync(outputPath, JSON.stringify(artifact, null, 2));
-    console.log(`Dry run: proposal written to ${outputPath}. No project files were modified.`);
-    console.log("Review it, then re-run with --apply to write the changes.");
-    return;
-  }
-
-  // Apply: back up every touched file first, preserve the backup.
-  const backupDir = join(projectPath, ".reflex-backup", `reflex-backup-${Date.now()}`);
-  for (const file of proposal) {
-    const rel = relative(projectPath, file.path);
-    const backupPath = join(backupDir, rel);
-    mkdirSync(dirname(backupPath), { recursive: true });
-    copyFileSync(file.path, backupPath);
-  }
-  console.log(`Backup preserved at ${backupDir}`);
-
-  const metricName = prescription.metricName;
-  const runMetric = (): number | null => {
-    if (!metricName) return null;
-    if (!(metricName in ALLOWLISTED_METRICS)) {
-      console.error(`Warning: metricName "${metricName}" is not allowlisted; skipping metric run.`);
-      return null;
-    }
-    const result = runAllowlistedMetric(metricName, projectPath);
-    return result.status === 0 ? 1 : 0;
-  };
-
-  const before = runMetric();
-  for (const file of proposal) {
-    writeFileSync(file.path, file.content);
-    console.log(`Wrote ${relative(projectPath, file.path)}`);
-  }
-  const after = runMetric();
-
-  if (before !== null && after !== null && after < before) {
-    console.error("Allowlisted metric regressed. Restoring from backup.");
-    for (const file of proposal) {
-      copyFileSync(join(backupDir, relative(projectPath, file.path)), file.path);
-    }
-    console.error(`Restored. Backup kept at ${backupDir}`);
-    process.exitCode = 1;
-    return;
-  }
-  console.log(`Applied ${proposal.length} file(s). Backup kept at ${backupDir}`);
+  // Dynamic import avoids a module cycle: patch.ts reuses
+  // validatePrescription from this file.
+  const { runPatchCli } = await import("./patch.ts");
+  process.exitCode = await runPatchCli({
+    prescription: prescriptionPath,
+    project: values.project as string,
+    apply: (values.apply as boolean) && !(values["dry-run"] as boolean),
+    "allow-critical-apply": values["allow-critical-apply"] as boolean,
+    "allow-dirty": values["allow-dirty"] as boolean,
+    "allow-baseline-failure": values["allow-baseline-failure"] as boolean,
+    "keep-worktree": values["keep-worktree"] as boolean,
+    "codemods-only": values["codemods-only"] as boolean,
+    "artifact-dir": values.output
+      ? dirname(resolve(values.output as string))
+      : undefined,
+  });
 }
 
 if (import.meta.main) {

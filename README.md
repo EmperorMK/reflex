@@ -6,7 +6,7 @@
 
 **Your code's reflex. Quality on automatic.**
 
-Reflex is a fully local coding agent swarm in progress: it will catch code errors and vulnerabilities and patch them automatically, on your machine, with local models by default. Phase 0 (foundations and safety gates) and Phase 1 (real sensing) are in place: deterministic local detectors produce structured findings, analysis is read-only, proposals are dry-run by default, writing requires explicit approval, and no shell commands come from prescription or program files. The verified patch loop and swarm orchestration are the next phases.
+Reflex is a fully local coding agent swarm in progress: it will catch code errors and vulnerabilities and patch them automatically, on your machine, with local models by default. Phase 0 (foundations and safety gates), Phase 1 (real sensing), and Phase 2 (the verified patch loop) are in place: deterministic local detectors produce structured findings, patches are produced and verified in an isolated git worktree before they are proposed, proposals are the default, writing requires explicit approval, and no shell commands come from prescription or program files. Swarm orchestration and outcome learning are the next phases.
 
 Your code fixes itself on reflex.
 
@@ -249,13 +249,13 @@ reflex ask "your question"       # Natural language Q&A
 ### The Reflex Loop
 
 ```
-CHECK (findings) -> PRESCRIBE -> EVOLVE (proposal) -> VERIFY -> (repeat)
+CHECK (findings) -> PRESCRIBE -> PATCH (isolated, verified) -> PROPOSE or APPLY -> (repeat)
 ```
 
 1. **Check / Introspect** - Deterministic local detectors produce structured findings. No LLM is needed for sensing, target code is never executed, and anything not measured is listed with a reason instead of being invented.
 2. **Prescribe** - Consumes findings in severity order and generates a prescription targeting the real files named by the top findings, capped at 5 files. Prescriptions carry no shell commands and grant no approval.
-3. **Evolve** - Dry-run by default: validates the prescription, reads the real target files, and writes a proposal artifact. Writing requires the explicit `--apply` flag; `autoApprove` inside a prescription grants nothing.
-4. **Verify** - Allowlisted metric checks only (`bun-test`, `typecheck`), backups preserved under `.reflex-backup/`, regression restores from backup.
+3. **Patch / Evolve** - The verified patch loop (below) produces a diff in isolation, proves it, and proposes it. Writing to your tree requires the explicit `--apply` flag; `autoApprove` inside a prescription grants nothing.
+4. **Verify** - Targeted findings resolved, no new critical/high findings, and allowlisted verification commands (`bun-test`, `typecheck`) held against their baseline. Any regression rejects the patch and your tree stays untouched.
 
 ### Detectors (Phase 1)
 
@@ -316,9 +316,31 @@ Unmeasured categories are excluded and listed with reasons. If nothing was measu
 - No runtime or dynamic analysis: target code, build scripts, audit tooling, and tests are never executed during sensing. The only subprocess is `tsc --noEmit` when available, with a secret-scrubbed environment.
 - No lint execution, no coverage measurement, no build performance. Those categories do not appear as invented numbers.
 
+### Verified patch loop (Phase 2)
+
+`reflex patch` is the patch surface; `reflex evolve` (prescription input) and `reflex loop` (single file) run on the same loop, and `reflex full-cycle` chains check, prescribe, and patch. Propose-only is the default everywhere.
+
+How one attempt works:
+
+1. **Isolation.** The patch is produced in a git worktree on a dedicated `reflex/*` branch, or in a copied temp tree when the project is not a git repo. A dirty working tree is refused unless `--allow-dirty` says to patch from HEAD. Your tree is never the scratch space.
+2. **Reproduce first.** Sensing re-runs in the isolation tree to confirm the targeted findings are present, and allowlisted verification commands (`bun-test`, `typecheck`, chosen by project signals or `--metric`) record a baseline. A failing baseline refuses unless `--allow-baseline-failure` judges regression as no-new-failures where failure counts are measurable.
+3. **Diff-only patches.** Mechanical codemods run first where they apply (hardcoded fallback secrets become env-only, empty catch blocks log the error), clearly labelled in the receipt. Otherwise the LLM (local Ollama by default) gets the findings and real file contents and must return a unified diff. Whole-file replacement and JSON output are rejected. Context lines must match exactly or the attempt aborts with nothing written. Blast radius is capped (5 files, 400 changed lines by default), paths stay inside the tree, and lockfiles, CI config, and secret files are off limits without `--allow-sensitive-files`.
+4. **Verify after.** Sensing re-runs: at least one targeted finding group must be resolved and no new critical/high findings may appear. Verification commands re-run against baseline. Regression, new critical/high, failed context, or timeout rejects the patch; the worktree is discarded (or kept with `--keep-worktree`) and the original tree is untouched.
+5. **Approval tiers.** Default is propose-only: diff and receipt land in `.reflex/` and nothing is applied. `--apply` applies a verified diff only if it still applies cleanly to your current tree. Critical/high patches stay propose-only under `--apply` unless `--allow-critical-apply` is also passed. Config can opt into auto-applying verified low/medium mechanical codemod patches (`patch.autoApplyMechanical`); nothing else auto-applies.
+6. **Receipts.** Every attempt writes `.reflex/receipt-<id>.json`, a human summary `.reflex/receipt-<id>.md`, and the secret-redacted diff `.reflex/patch-<id>.diff`: findings targeted, baseline, per-attempt source (codemod name or model/provider), verification results, decision with reasons, and timestamps. Attempts are bounded (3 by default, capped at 5, plus a time budget), each from a clean isolation state, stopping at the first verified patch.
+
+```bash
+reflex patch --project ./my-app                 # propose a verified patch
+reflex patch --project ./my-app --apply         # apply if verified and tier allows
+reflex patch --prescription rx.json --project ./my-app --codemods-only
+reflex evolve --prescription rx.json --project ./my-app
+```
+
+What is not true yet: there is no swarm of specialist agents and no outcome learning (Phases 3 and 4). One loop, one patch at a time, verified before it is offered.
+
 ### Safety Rules (Phase 0, still in force)
 
-1. **Dry-run by default** - `fix` is report-only, `evolve` and `loop` propose, `--apply` writes
+1. **Propose-only by default** - `fix` is report-only, `patch`, `evolve`, and `loop` propose verified diffs, `--apply` writes under the approval tiers
 2. **Blast radius limit** - Max 5 files per cycle by default
 3. **Path containment** - Writes only inside the project, only to prescribed files
 4. **No shell from data** - Commands run as argument arrays; metric commands come from a fixed allowlist, never from JSON or markdown

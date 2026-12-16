@@ -26,6 +26,7 @@ const COMMANDS: Record<string, string> = {
   introspect: `${SKILLS_DIR}/reflex-introspect/scripts/introspect.ts`,
   prescribe: `${SKILLS_DIR}/reflex-prescribe/scripts/prescribe.ts`,
   evolve: `${SKILLS_DIR}/reflex-evolve/scripts/evolve.ts`,
+  patch: `${SKILLS_DIR}/reflex-evolve/scripts/patch.ts`,
   interview: `${SKILLS_DIR}/reflex-interview/scripts/interview.ts`,
   eval: `${SKILLS_DIR}/reflex-eval/scripts/evaluate.ts`,
   unstuck: `${SKILLS_DIR}/reflex-unstuck/scripts/unstuck.ts`,
@@ -64,7 +65,8 @@ Commands:
   fix            Report issues and recommendations (report-only)
   introspect     Read-only findings report (unmeasured categories listed)
   prescribe      Generate improvement prescription
-  evolve         Execute prescription with LLM
+  evolve         Prescription through the verified patch loop
+  patch          Verified patch loop (propose-only by default)
   security       Security findings (exit 1 on critical/high)
   plan           Generate improvement plan
   interview      Socratic requirements interview
@@ -73,7 +75,7 @@ Commands:
   personas       List Reflex personas (alias for unstuck)
   wizard         Interactive setup wizard
   setup          Interactive setup wizard (alias for wizard)
-  loop           Single-metric optimization loop
+  loop           Single-file verified patch loop
   full-cycle     Run complete self-enhancement cycle
   simulate       Simulate code execution scenarios
   memory         Manage incident memory
