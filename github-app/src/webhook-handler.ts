@@ -43,7 +43,7 @@ function formatScorecard(scorecard: any, previousScore?: number): string {
 
   lines.push(``);
   lines.push(`---`);
-  lines.push(`_Powered by [Reflex](https://github.com/larsontrey720/reflex) • [Install on your repo](https://github.com/apps/reflex-quality-bot)_`);
+  lines.push(`_Powered by [Reflex](https://github.com/EmperorMK/reflex) • [Install on your repo](https://github.com/apps/reflex-quality-bot)_`);
 
   return lines.join("\n");
 }

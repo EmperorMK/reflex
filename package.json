@@ -48,15 +48,15 @@
     "bug-detection",
     "security-scanner"
   ],
-  "author": "larsontrey720",
-  "license": "PolyForm-Noncommercial-1.0.0",
+  "author": "Emperor M.K <emperormk07@gmail.com> (https://github.com/EmperorMK)",
+  "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/larsontrey720/reflex.git"
+    "url": "git+https://github.com/EmperorMK/reflex.git"
   },
-  "homepage": "https://github.com/larsontrey720/reflex#readme",
+  "homepage": "https://github.com/EmperorMK/reflex#readme",
   "bugs": {
-    "url": "https://github.com/larsontrey720/reflex/issues"
+    "url": "https://github.com/EmperorMK/reflex/issues"
   },
   "dependencies": {
     "typescript": "^5.3.0"

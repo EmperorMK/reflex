@@ -182,7 +182,7 @@ function formatSlack(payload: NotificationPayload): object {
     elements: [
       {
         type: "mrkdwn",
-        text: `_Powered by <https://github.com/larsontrey720/reflex|Reflex>_`,
+        text: `_Powered by <https://github.com/EmperorMK/reflex|Reflex>_`,
       },
     ],
   });
@@ -213,7 +213,7 @@ function formatDiscord(payload: NotificationPayload): object {
     fields,
     footer: {
       text: "Powered by Reflex",
-      icon_url: "https://github.com/larsontrey720/reflex/raw/main/reflex-diagram.png",
+      icon_url: "https://github.com/EmperorMK/reflex/raw/main/reflex-diagram.png",
     },
     timestamp: new Date().toISOString(),
   };
@@ -232,7 +232,7 @@ function formatDiscord(payload: NotificationPayload): object {
 
   return {
     username: "Reflex",
-    avatar_url: "https://github.com/larsontrey720/reflex/raw/main/reflex-diagram.png",
+    avatar_url: "https://github.com/EmperorMK/reflex/raw/main/reflex-diagram.png",
     embeds: [embed],
   };
 }
@@ -272,7 +272,7 @@ function formatTelegram(payload: NotificationPayload): object {
     message += `\n[View Details](${payload.url})`;
   }
 
-  message += `\n\n_Powered by [Reflex](https://github.com/larsontrey720/reflex)_`;
+  message += `\n\n_Powered by [Reflex](https://github.com/EmperorMK/reflex)_`;
 
   return {
     text: message,

@@ -104,7 +104,7 @@ REFLEX_GITHUB_APP_PRIVATE_KEY=your-pem-content
 | Architectural Health | 78% | ⚠ |
 
 ---
-_Powered by [Reflex](https://github.com/larsontrey720/reflex)_
+_Powered by [Reflex](https://github.com/EmperorMK/reflex)_
 ```
 
 ---

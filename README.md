@@ -2,7 +2,7 @@
 
 [![npm version](https://img.shields.io/npm/v/reflex-code.svg)](https://www.npmjs.com/package/reflex-code)
 [![npm downloads](https://img.shields.io/npm/dm/reflex-code.svg)](https://www.npmjs.com/package/reflex-code)
-[![License: PolyForm Noncommercial](https://img.shields.io/badge/License-PolyForm%20Noncommercial-blue.svg)](https://polyformproject.org/licenses/noncommercial/1.0.0)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 **Your code's reflex. Quality on automatic.**
 
@@ -628,11 +628,11 @@ Built with ❤️ for the Zo community.
 
 ## License
 
-[PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0) - Free for non-commercial use. Commercial use requires a separate license from the author.
+[MIT License](LICENSE) - Copyright (c) 2026 Emperor M.K.
 
 ---
 
 
 ---
 
-**Prepared by Emperor M.K** ([@emperormk01](https://github.com/emperormk01) — emperormk01@gmail.com) — Telegram [@emperormk01](https://t.me/emperormk01)
+**Emperor M.K** ([@EmperorMK](https://github.com/EmperorMK), emperormk07@gmail.com), X [@EmperorMK_01](https://x.com/EmperorMK_01), Telegram [@emperormk01](https://t.me/emperormk01)

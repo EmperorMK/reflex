@@ -248,7 +248,7 @@ ${metricsTable}
 ${analysis.recommendations.map((r) => `1. ${r}`).join("\n")}
 
 ---
-_Analyzed by [Reflex](https://github.com/larsontrey720/reflex) • [Setup on your repo](https://github.com/larsontrey720/reflex#github-app--pr-quality-checks)_`;
+_Analyzed by [Reflex](https://github.com/EmperorMK/reflex) • [Setup on your repo](https://github.com/EmperorMK/reflex#github-app--pr-quality-checks)_`;
 
   try {
     const [owner, repoName] = repo.full_name.split("/");
