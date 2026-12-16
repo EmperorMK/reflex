@@ -6,7 +6,7 @@
  */
 
 import { parseArgs } from "node:util";
-import { execSync } from "node:child_process";
+import { runFile } from "../../reflex-core/scripts/safety.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -24,7 +24,7 @@ const SCENARIO_TEMPLATES = [
   { name: "Regression: Previous bug patterns", category: "regression", riskWeight: 0.5 },
 ];
 
-interface SimulationResult {
+export interface SimulationResult {
   name: string;
   category: string;
   status: "pass" | "blocked" | "risk" | "running";
@@ -34,7 +34,7 @@ interface SimulationResult {
   confidence?: number;
 }
 
-interface SimulationReport {
+export interface SimulationReport {
   timestamp: string;
   filesChanged: number;
   linesAdded: number;
@@ -50,42 +50,33 @@ interface SimulationReport {
   recommendation: string;
 }
 
-// Get git diff stats
+// Parse `git diff --stat` summary output (pure, unit-tested)
+export function parseDiffStats(diff: string): { files: number; added: number; removed: number } {
+  const lines = diff.split("\n").filter(l => l.trim());
+  if (lines.length === 0) return { files: 0, added: 0, removed: 0 };
+  const summary = lines[lines.length - 1];
+  const match = summary.match(/(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?/);
+  if (!match) return { files: 0, added: 0, removed: 0 };
+  return {
+    files: parseInt(match[1], 10) || 0,
+    added: parseInt(match[2] ?? "0", 10) || 0,
+    removed: parseInt(match[3] ?? "0", 10) || 0,
+  };
+}
+
 function getDiffStats(): { files: number; added: number; removed: number } {
-  try {
-    const diff = execSync("git diff --stat", { encoding: "utf-8" });
-    const lines = diff.split("\n").filter(l => l.trim());
-    
-    if (lines.length === 0) return { files: 0, added: 0, removed: 0 };
-    
-    const summary = lines[lines.length - 1];
-    const match = summary.match(/(\d+) files? changed(?:, (\d+) insertions?)?(?:, (\d+) deletions?)?/);
-    
-    if (match) {
-      return {
-        files: parseInt(match[1]) || 0,
-        added: parseInt(match[2]) || 0,
-        removed: parseInt(match[3]) || 0,
-      };
-    }
-    return { files: 0, added: 0, removed: 0 };
-  } catch {
-    return { files: 0, added: 0, removed: 0 };
-  }
+  const result = runFile("git", ["diff", "--stat"]);
+  return result.status === 0 ? parseDiffStats(result.stdout) : { files: 0, added: 0, removed: 0 };
 }
 
 // Get changed files
 function getChangedFiles(): string[] {
-  try {
-    const output = execSync("git diff --name-only", { encoding: "utf-8" });
-    return output.split("\n").filter(f => f.trim());
-  } catch {
-    return [];
-  }
+  const result = runFile("git", ["diff", "--name-only"]);
+  return result.status === 0 ? result.stdout.split("\n").filter(f => f.trim()) : [];
 }
 
 // Analyze code patterns for risk
-function analyzeCodePatterns(files: string[]): { patterns: string[]; riskAreas: string[] } {
+export function analyzeCodePatterns(files: string[]): { patterns: string[]; riskAreas: string[] } {
   const patterns: string[] = [];
   const riskAreas: string[] = [];
   
@@ -130,7 +121,7 @@ function analyzeCodePatterns(files: string[]): { patterns: string[]; riskAreas: 
 }
 
 // Run simulation scenarios
-function runSimulations(files: string[], patterns: string[]): SimulationResult[] {
+export function runSimulations(files: string[], patterns: string[]): SimulationResult[] {
   const results: SimulationResult[] = [];
   
   // Select scenarios based on code patterns
@@ -140,42 +131,27 @@ function runSimulations(files: string[], patterns: string[]): SimulationResult[]
     return template.category === "happy" || template.category === "edge";
   });
   
-  // Run scenarios (simulated - in real implementation would use LLM)
+  // Deterministic pattern-based assessment. No randomness: the same
+  // changed files and patterns always produce the same report. This is
+  // a heuristic checklist, not a prediction, and says so in its output.
   for (const scenario of relevantScenarios.slice(0, 8)) {
     const hasRisk = patterns.length > 2 && scenario.riskWeight > 0.3;
-    const random = Math.random();
-    
-    let status: SimulationResult["status"] = "pass";
-    let details = "Passes";
-    let file: string | undefined;
-    let line: number | undefined;
-    
-    if (hasRisk && random < 0.3) {
-      status = "blocked";
-      details = `Potential issue detected in modified code`;
-      file = files[0];
-      line = Math.floor(Math.random() * 100) + 1;
-    } else if (hasRisk && random < 0.5) {
-      status = "risk";
-      details = `Risk pattern detected`;
-    }
-    
+    const status: SimulationResult["status"] = hasRisk ? "risk" : "pass";
     results.push({
       name: scenario.name,
       category: scenario.category,
       status,
-      details,
-      file,
-      line,
-      confidence: Math.floor(Math.random() * 30) + 70,
+      details: hasRisk ? `Risk patterns present: ${patterns.join(", ")}` : "No risk patterns for this scenario",
+      file: hasRisk ? files[0] : undefined,
+      confidence: Math.round((1 - scenario.riskWeight) * 100),
     });
   }
-  
+
   return results;
 }
 
 // Calculate risk score
-function calculateRiskScore(scenarios: SimulationResult[], patterns: string[]): number {
+export function calculateRiskScore(scenarios: SimulationResult[], patterns: string[]): number {
   let score = 100;
   
   for (const scenario of scenarios) {
@@ -190,7 +166,7 @@ function calculateRiskScore(scenarios: SimulationResult[], patterns: string[]): 
 }
 
 // Generate issues from simulation
-function generateIssues(scenarios: SimulationResult[], patterns: string[]): SimulationReport["issues"] {
+export function generateIssues(scenarios: SimulationResult[], patterns: string[]): SimulationReport["issues"] {
   const issues: SimulationReport["issues"] = [];
   
   for (const scenario of scenarios) {
@@ -274,6 +250,7 @@ function formatOutput(report: SimulationReport, json: boolean): string {
   return lines.join("\n");
 }
 
+function main(): void {
 // Main
 const { values } = parseArgs({
   options: {
@@ -292,7 +269,7 @@ if (values.help) {
   console.log(`
 Reflex Simulate - Pre-merge simulation engine
 
-Predicts what breaks before you ship.
+Deterministic pattern checklist over your uncommitted changes.
 
 Usage:
   reflex simulate [options]
@@ -352,3 +329,6 @@ if (values.output) {
 if (riskScore < 30) {
   process.exit(1);
 }
+}
+
+if (import.meta.main) main();

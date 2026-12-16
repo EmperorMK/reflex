@@ -9,7 +9,7 @@ import { resolve, dirname } from "node:path";
 import { existsSync } from "node:fs";
 
 // Resolve from cli/ directory to parent (where skills are)
-const REFLEX_ROOT = dirname(dirname(import.meta.url.replace("file://", "")));
+const REFLEX_ROOT = dirname(dirname(import.meta.path));
 const SKILLS_DIR = resolve(REFLEX_ROOT, "skills");
 
 const LOGO = `
@@ -38,11 +38,19 @@ const COMMANDS: Record<string, string> = {
   "full-cycle": resolve(REFLEX_ROOT, "cli/full-cycle.ts"),
   // Beginner-friendly aliases
   check: `${SKILLS_DIR}/reflex-introspect/scripts/introspect.ts`,
-  fix: `${SKILLS_DIR}/reflex-evolve/scripts/evolve.ts`,
+  fix: `${SKILLS_DIR}/reflex-evolve/scripts/fix-it.ts`,
   ask: resolve(REFLEX_ROOT, "cli/ask.ts"),
   simulate: `${SKILLS_DIR}/reflex-simulate/scripts/simulate.ts`,
   memory: `${SKILLS_DIR}/reflex-memory/scripts/memory.ts`,
   context: `${SKILLS_DIR}/reflex-context/scripts/context.ts`,
+  "pre-commit": `${SKILLS_DIR}/reflex-evolve/scripts/pre-commit.ts`,
+  analytics: `${SKILLS_DIR}/reflex-introspect/scripts/analytics.ts`,
+  risk: `${SKILLS_DIR}/reflex-introspect/scripts/risk-score.ts`,
+  graph: `${SKILLS_DIR}/reflex-introspect/scripts/knowledge-graph.ts`,
+  llm: `${SKILLS_DIR}/reflex-core/scripts/llm-client.ts`,
+  explain: `${SKILLS_DIR}/reflex-introspect/scripts/plain-speak.ts`,
+  "test-gen": `${SKILLS_DIR}/reflex-evolve/scripts/test-gen.ts`,
+  webhook: resolve(REFLEX_ROOT, "github-app/src/server.ts"),
 };
 
 const help = LOGO + `
@@ -53,8 +61,8 @@ Usage:
 
 Commands:
   check          Analyze code health (alias for introspect)
-  fix            Auto-fix issues (alias for evolve)
-  introspect     Diagnose code health across 10 metrics
+  fix            Report issues and recommendations (report-only)
+  introspect     Read-only code health scorecard (unmeasured metrics excluded)
   prescribe      Generate improvement prescription
   evolve         Execute prescription with LLM
   security       Security vulnerability scan
@@ -69,7 +77,15 @@ Commands:
   full-cycle     Run complete self-enhancement cycle
   simulate       Simulate code execution scenarios
   memory         Manage incident memory
-  context        Query code context graph
+  context        Query local context memory
+  pre-commit     Quality gate checks for staged files
+  analytics      Track score history (--record, --weekly, --monthly)
+  risk           Calculate change risk score
+  graph          Map codebase module relationships
+  llm            Show LLM configuration (--config, --test)
+  explain        Plain-English metric explanation
+  test-gen       Generate tests (dry-run by default, --apply writes)
+  webhook        Run the local PR webhook server
 
 Options:
   --project, -p   Target project directory or GitHub URL
@@ -87,7 +103,7 @@ Environment:
 Examples:
   reflex check ./my-app
   reflex check https://github.com/user/repo
-  reflex fix --project ./my-app --dry-run
+  reflex fix --project ./my-app
   reflex full-cycle --project ./my-app
   reflex unstuck --problem "I keep hitting the same error"
   reflex personas --list
@@ -97,6 +113,23 @@ Run 'reflex <command> --help' for command-specific options.
 `;
 
 async function main() {
+  // Load typed config from the Reflex install root only. A target
+  // project's config is never imported (that would execute its code).
+  try {
+    const configPath = resolve(REFLEX_ROOT, "reflex.config.ts");
+    if (existsSync(configPath)) {
+      const mod = (await import(configPath)) as { default?: unknown };
+      const { applyConfigDefaults, defineConfig } = await import(
+        resolve(SKILLS_DIR, "reflex-core/scripts/config.ts")
+      );
+      if (mod.default && typeof mod.default === "object") {
+        applyConfigDefaults(defineConfig(mod.default as Parameters<typeof defineConfig>[0]));
+      }
+    }
+  } catch {
+    // A broken local config must not break --help; env still applies.
+  }
+
   const args = process.argv.slice(2);
   
   if (args.length === 0 || args[0] === "--help" || args[0] === "-h") {
@@ -127,11 +160,17 @@ async function main() {
     scriptArgs = ["--project", scriptArgs[0], ...scriptArgs.slice(1)];
   }
   
-  // Pass args to the script
-  process.argv = [process.argv[0], scriptPath, ...scriptArgs];
-
-  // Import and run the script
-  await import(scriptPath);
+  // Dispatch as a subprocess: skill scripts guard their entry points
+  // with import.meta.main, and isolation keeps exit codes honest.
+  const { runBunScript } = await import(
+    resolve(SKILLS_DIR, "reflex-core/scripts/safety.ts")
+  );
+  const result = runBunScript(scriptPath, scriptArgs, {
+    inherit: true,
+    env: process.env,
+    timeoutMs: 0,
+  });
+  process.exit(result.status);
 }
 
-main().catch(console.error);
+main().catch((error) => { console.error(error); process.exit(1); });

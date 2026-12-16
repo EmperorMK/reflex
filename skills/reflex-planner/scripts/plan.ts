@@ -5,6 +5,7 @@
 
 import { parseArgs } from "node:util";
 
+function main(): void {
 const { values } = parseArgs({
   options: {
     help: { type: "boolean", default: false },
@@ -59,7 +60,14 @@ console.log("═ ESTIMATED TIME ═");
 console.log(`Total: ${plan.estimatedTime}`);
 console.log(`Complexity: ${plan.complexity}`);
 
-function generatePlan(idea: string) {
+}
+
+if (import.meta.main) main();
+
+export interface PlanPhase { name: string; tasks: string[]; risks?: string[]; dependencies?: string[] }
+export interface Plan { phases: PlanPhase[]; estimatedTime: string; complexity: string }
+
+export function generatePlan(idea: string): Plan {
   const lower = idea.toLowerCase();
   
   // Check for common patterns

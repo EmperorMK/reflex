@@ -1,151 +1,41 @@
-import { describe, it, expect, mock } from "bun:test";
-import * as fs from "node:fs";
-import * as path from "node:path";
-import { runWizard, generateConfig } from "./wizard";
+import { describe, it, expect } from "bun:test";
+import { generateConfig } from "./wizard.ts";
 
-// Mock readline interface
-const mockRl = {
-  question: mock(() => Promise.resolve("typescript")),
-  close: mock(() => {}),
-};
+// Rewritten in Phase 0: importing wizard used to run it interactively,
+// and the old tests used undefined vi mocks. generateConfig now emits
+// the one typed config format (reflex.config.ts shape).
+describe("generateConfig", () => {
+  const base = {
+    name: "test-app",
+    type: "web",
+    language: "typescript",
+    llmProvider: "ollama",
+    autoFix: true,
+    notifications: {},
+  };
 
-// Mock process.cwd
-const originalCwd = process.cwd;
-const originalArgv = process.argv;
-
-describe("wizard.ts", () => {
-  beforeEach(() => {
-    mockRl.question.mockClear();
-    mockRl.close.mockClear();
-    process.cwd = () => "/test/project";
-    process.argv = ["node", "wizard.ts"];
+  it("emits local ollama provider by default shape", () => {
+    const config = generateConfig(base);
+    expect(config).toContain("provider: \"ollama\"");
+    expect(config).toContain("test-app");
+    expect(config).toContain("requireExplicitApproval: true");
+    expect(config).toContain("maxFilesPerCycle: 5");
   });
 
-  afterEach(() => {
-    process.cwd = originalCwd;
-    process.argv = originalArgv;
-    vi.restoreAllMocks();
+  it("keeps an explicit cloud provider", () => {
+    const config = generateConfig({ ...base, llmProvider: "anthropic" });
+    expect(config).toContain("provider: \"anthropic\"");
   });
 
-  describe("generateConfig", () => {
-    it("should generate valid YAML config for web project", () => {
-      const config = generateConfig({
-        name: "test-app",
-        type: "web",
-        language: "typescript",
-        llmProvider: "ollama",
-        autoFix: true,
-        notifications: {},
-      });
-
-      expect(config).toContain("# Reflex Configuration");
-      expect(config).toContain("name: test-app");
-      expect(config).toContain("type: web");
-      expect(config).toContain("language: typescript");
-      expect(config).toContain("provider: ollama");
-      expect(config).toContain("auto-fix: enabled");
-    });
-
-    it("should generate valid YAML config for API project", () => {
-      const config = generateConfig({
-        name: "api-service",
-        type: "api",
-        language: "javascript",
-        llmProvider: "openai",
-        autoFix: false,
-        notifications: {},
-      });
-
-      expect(config).toContain("name: api-service");
-      expect(config).toContain("type: api");
-      expect(config).toContain("language: javascript");
-      expect(config).toContain("provider: openai");
-      expect(config).toContain("auto-fix: disabled");
-    });
-
-    it("should include notification sections when configured", () => {
-      const config = generateConfig({
-        name: "test-app",
-        type: "web",
-        language: "typescript",
-        llmProvider: "ollama",
-        autoFix: true,
-        notifications: {
-          slack: "https://hooks.slack.com/test",
-          discord: "https://discord.com/test",
-        },
-      });
-
-      expect(config).toContain("# Notifications");
-      expect(config).toContain("slack:");
-      expect(config).toContain("discord:");
-    });
+  it("falls back to ollama for an unknown provider", () => {
+    const config = generateConfig({ ...base, llmProvider: "hosted-thing" });
+    expect(config).toContain("provider: \"ollama\"");
+    expect(config).not.toContain("hosted-thing");
   });
 
-  describe("CLI argument parsing", () => {
-    it("should parse --help flag", async () => {
-      process.argv = ["node", "wizard.ts", "--help"];
-      const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-
-      try {
-        await runWizard();
-        expect(consoleSpy).toHaveBeenCalled();
-      } finally {
-        consoleSpy.mockRestore();
-      }
-    });
-
-    it("should parse --project flag", () => {
-      process.argv = ["node", "wizard.ts", "--project", "/custom/path"];
-      const existsSyncSpy = vi.spyOn(fs, "existsSync");
-
-      // Mock the question to return default values
-      mockRl.question.mockImplementationOnce(() => Promise.resolve("web"));
-      mockRl.question.mockImplementationOnce(() => Promise.resolve("ollama"));
-      mockRl.question.mockImplementationOnce(() => Promise.resolve("y"));
-
-      // This will fail because we can't fully mock the readline interface
-      // but we can verify the argument parsing works
-      expect(process.argv).toContain("--project");
-      expect(process.argv).toContain("/custom/path");
-    });
-  });
-
-  describe("Project detection", () => {
-    it("should detect TypeScript project", () => {
-      vi.spyOn(fs, "existsSync").mockImplementation((p) => {
-        if (p === path.join("/test/project", "tsconfig.json")) return true;
-        return false;
-      });
-
-      const config = generateConfig({
-        name: "test-app",
-        type: "web",
-        language: "typescript",
-        llmProvider: "ollama",
-        autoFix: true,
-        notifications: {},
-      });
-
-      expect(config).toContain("language: typescript");
-    });
-
-    it("should detect JavaScript project", () => {
-      vi.spyOn(fs, "existsSync").mockImplementation((p) => {
-        if (p === path.join("/test/project", "package.json")) return true;
-        return false;
-      });
-
-      const config = generateConfig({
-        name: "test-app",
-        type: "web",
-        language: "javascript",
-        llmProvider: "ollama",
-        autoFix: true,
-        notifications: {},
-      });
-
-      expect(config).toContain("language: javascript");
-    });
+  it("never embeds a secret", () => {
+    const config = generateConfig(base);
+    expect(config.toLowerCase()).not.toContain("api_key");
+    expect(config.toLowerCase()).not.toContain("apikey");
   });
 });

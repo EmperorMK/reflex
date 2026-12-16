@@ -72,6 +72,7 @@ export async function notify(
           }
 
           const response = await fetch(webhook.url, {
+        signal: AbortSignal.timeout(30_000),
             method: "POST",
             headers,
             body: typeof body === "string" ? body : JSON.stringify(body),
@@ -219,7 +220,7 @@ function formatDiscord(payload: NotificationPayload): object {
   };
 
   if (payload.recommendations?.length) {
-    embed.fields.push({
+    fields.push({
       name: "Recommendations",
       value: payload.recommendations.slice(0, 3).map((r) => `• ${r}`).join("\n"),
       inline: false,

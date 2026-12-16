@@ -1,182 +1,79 @@
 import { describe, it, expect } from "bun:test";
-import { runMain } from "./context";
+import { parseContextArgs, buildGraph, searchMemory, CONTEXT_HELP } from "./context.ts";
+import type { MemoryStore } from "../../reflex-core/scripts/context.ts";
 
-// Mock process.argv and console.log
-const originalArgv = process.argv;
-const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+// Rewritten in Phase 0: the old tests used undefined vi mocks and
+// asserted argv contents. These test the real parser and the real
+// memory-backed graph/search over fixture data.
+const memory: MemoryStore = {
+  incidents: [
+    {
+      id: "inc-1",
+      timestamp: "2026-01-01T00:00:00Z",
+      title: "Checkout timeout",
+      rootCause: "Optimistic lock retries",
+      fix: "Added backoff",
+      files: ["src/checkout/service.ts"],
+      patterns: [],
+      severity: "high",
+      resolvedBy: "Emperor M.K",
+    },
+  ],
+  patterns: [],
+  decisions: [
+    {
+      id: "dec-1",
+      timestamp: "2026-01-01T00:00:00Z",
+      context: "Checkout",
+      decision: "Use optimistic locking",
+      rationale: "Prevent overselling",
+      alternatives: [],
+    },
+  ],
+  cycles: [],
+};
 
-describe("context.ts", () => {
-  beforeEach(() => {
-    process.argv = originalArgv;
-    consoleSpy.mockClear();
+describe("parseContextArgs", () => {
+  it("parses --help", () => {
+    expect(parseContextArgs(["--help"]).help).toBe(true);
+    expect(CONTEXT_HELP).toContain("reflex context");
   });
 
-  afterEach(() => {
-    consoleSpy.mockRestore();
-    process.argv = originalArgv;
+  it("parses --trace, --who-owns, --related", () => {
+    expect(parseContextArgs(["--trace", "auth timeout"]).trace).toBe("auth timeout");
+    expect(parseContextArgs(["--who-owns", "payment-service"]).whoOwns).toBe("payment-service");
+    expect(parseContextArgs(["--related", "src/checkout/service.ts"]).related).toBe(
+      "src/checkout/service.ts",
+    );
   });
 
-  describe("CLI argument parsing", () => {
-    it("should show help with --help flag", () => {
-      process.argv = ["node", "context.ts", "--help"];
-      
-      try {
-        runMain();
-      } catch (e) {
-        // Expected to exit
-      }
-      
-      expect(consoleSpy).toHaveBeenCalled();
-      expect(process.argv).toContain("--help");
-    });
+  it("parses --graph --format mermaid and a positional query", () => {
+    const args = parseContextArgs(["--graph", "--format", "mermaid"]);
+    expect(args.graph).toBe(true);
+    expect(args.format).toBe("mermaid");
+    expect(parseContextArgs(["why does checkout fail?"]).query).toBe("why does checkout fail?");
+  });
+});
 
-    it("should parse --trace flag", () => {
-      process.argv = ["node", "context.ts", "--trace", "auth timeout"];
-      expect(process.argv).toContain("--trace");
-      expect(process.argv).toContain("auth timeout");
-    });
-
-    it("should parse --who-owns flag", () => {
-      process.argv = ["node", "context.ts", "--who-owns", "payment-service"];
-      expect(process.argv).toContain("--who-owns");
-      expect(process.argv).toContain("payment-service");
-    });
-
-    it("should parse --related flag", () => {
-      process.argv = ["node", "context.ts", "--related", "src/checkout/service.ts"];
-      expect(process.argv).toContain("--related");
-      expect(process.argv).toContain("src/checkout/service.ts");
-    });
-
-    it("should parse --graph flag", () => {
-      process.argv = ["node", "context.ts", "--graph"];
-      expect(process.argv).toContain("--graph");
-    });
-
-    it("should parse --format flag", () => {
-      process.argv = ["node", "context.ts", "--graph", "--format", "mermaid"];
-      expect(process.argv).toContain("--format");
-      expect(process.argv).toContain("mermaid");
-    });
-
-    it("should parse --add flag", () => {
-      process.argv = ["node", "context.ts", "--add", "new context item"];
-      expect(process.argv).toContain("--add");
-      expect(process.argv).toContain("new context item");
-    });
+describe("buildGraph", () => {
+  it("builds nodes and edges from real memory entries", () => {
+    const graph = buildGraph(memory);
+    expect(graph.nodes.some((n) => n.id === "inc-1" && n.type === "incident")).toBe(true);
+    expect(graph.nodes.some((n) => n.id === "dec-1" && n.type === "decision")).toBe(true);
+    expect(graph.edges).toEqual([{ from: "inc-1", to: "file:src/checkout/service.ts" }]);
   });
 
-  describe("context graph generation", () => {
-    it("should generate mermaid graph when --graph --format mermaid", () => {
-      process.argv = ["node", "context.ts", "--graph", "--format", "mermaid"];
-      
-      try {
-        runMain();
-      } catch (e) {
-        // Expected to exit
-      }
-      
-      // Check if mermaid graph was generated
-      const output = consoleSpy.mock.calls.join("\n");
-      expect(output).toContain("graph TD");
-      expect(output).toContain("A[Ticket #1427]");
-      expect(output).toContain("B[PR #401]");
-    });
-
-    it("should generate JSON graph when --graph --format json", () => {
-      process.argv = ["node", "context.ts", "--graph", "--format", "json"];
-      
-      try {
-        runMain();
-      } catch (e) {
-        // Expected to exit
-      }
-      
-      // Check if JSON was generated
-      const output = consoleSpy.mock.calls.join("\n");
-      expect(output).toContain('"nodes"');
-      expect(output).toContain('"edges"');
-    });
+  it("empty memory gives an empty graph, not sample data", () => {
+    const graph = buildGraph({ incidents: [], patterns: [], decisions: [], cycles: [] });
+    expect(graph.nodes.length).toBe(0);
+    expect(graph.edges.length).toBe(0);
   });
+});
 
-  describe("ownership queries", () => {
-    it("should display owner information with --who-owns", () => {
-      process.argv = ["node", "context.ts", "--who-owns", "payment-service.ts"];
-      
-      try {
-        runMain();
-      } catch (e) {
-        // Expected to exit
-      }
-      
-      const output = consoleSpy.mock.calls.join("\n");
-      expect(output).toContain("OWNERSHIP");
-      expect(output).toContain("payment-service.ts");
-      expect(output).toContain("Code Owner:");
-      expect(output).toContain("Team:");
-    });
-  });
-
-  describe("related context queries", () => {
-    it("should display related context with --related", () => {
-      process.argv = ["node", "context.ts", "--related", "src/checkout/service.ts"];
-      
-      try {
-        runMain();
-      } catch (e) {
-        // Expected to exit
-      }
-      
-      const output = consoleSpy.mock.calls.join("\n");
-      expect(output).toContain("RELATED CONTEXT");
-      expect(output).toContain("src/checkout/service.ts");
-      expect(output).toContain("LINKED ITEMS");
-    });
-  });
-
-  describe("trace queries", () => {
-    it("should display trace results with --trace", () => {
-      process.argv = ["node", "context.ts", "--trace", "auth timeout"];
-      
-      try {
-        runMain();
-      } catch (e) {
-        // Expected to exit
-      }
-      
-      const output = consoleSpy.mock.calls.join("\n");
-      expect(output).toContain("CONTEXT GRAPH QUERY");
-      expect(output).toContain("Query:");
-      expect(output).toContain("auth timeout");
-      expect(output).toContain("RESULT TRACE");
-    });
-  });
-
-  describe("natural language queries", () => {
-    it("should handle positional query arguments", () => {
-      process.argv = ["node", "context.ts", "why does checkout fail?"];
-      
-      try {
-        runMain();
-      } catch (e) {
-        // Expected to exit
-      }
-      
-      const output = consoleSpy.mock.calls.join("\n");
-      expect(output).toContain("CONTEXT GRAPH QUERY");
-      expect(output).toContain("why does checkout fail?");
-    });
-
-    it("should provide help when no arguments given", () => {
-      process.argv = ["node", "context.ts"];
-      
-      try {
-        runMain();
-      } catch (e) {
-        // Expected to exit
-      }
-      
-      expect(consoleSpy).toHaveBeenCalled();
-    });
+describe("searchMemory", () => {
+  it("finds incidents and decisions by keyword", () => {
+    const hits = searchMemory(memory, "checkout");
+    expect(hits.length).toBe(2);
+    expect(searchMemory(memory, "nonexistent-topic").length).toBe(0);
   });
 });

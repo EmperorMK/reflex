@@ -6,7 +6,6 @@
  */
 
 import { parseArgs } from "node:util";
-import { $ } from "bun";
 
 const VULN_PATTERNS = [
   {
@@ -91,8 +90,13 @@ const VULN_PATTERNS = [
   },
 ];
 
-async function scanDirectory(dir: string): Promise<any[]> {
-  const findings: any[] = [];
+interface Finding {
+  file: string; line: number; id: string; name: string;
+  cvss: number; severity: string; code: string;
+}
+
+async function scanDirectory(dir: string): Promise<Finding[]> {
+  const findings: Finding[] = [];
   
   const glob = new Bun.Glob("**/*.{ts,tsx,js,jsx}");
   
@@ -113,7 +117,7 @@ async function scanDirectory(dir: string): Promise<any[]> {
               name: vuln.name,
               cvss: vuln.cvss,
               severity: vuln.severity,
-              code: line.trim().slice(0, 80),
+              code: vuln.id === "SECRETS" ? "[redacted: possible secret]" : line.trim().slice(0, 80),
             });
           }
         });

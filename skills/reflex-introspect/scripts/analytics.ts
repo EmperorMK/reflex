@@ -12,6 +12,8 @@ import { parseArgs } from "node:util";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { runBunScript } from "../../reflex-core/scripts/safety.ts";
 
 interface MetricEntry {
   timestamp: string;
@@ -121,6 +123,8 @@ const { values } = parseArgs({
     project: { type: "string", short: "p", default: "." },
     period: { type: "string", default: "weekly" },
     record: { type: "boolean", default: false },
+    weekly: { type: "boolean", default: false },
+    monthly: { type: "boolean", default: false },
     json: { type: "boolean", default: false },
     help: { type: "boolean", short: "h", default: false },
   },
@@ -156,15 +160,13 @@ if (values.record) {
   // Run introspect and save to history
   console.log("Recording current score...");
   
-  // Import and run introspect
-  const { execSync } = await import('node:child_process');
-  const result = execSync(`bun introspect.ts --project "${projectPath}" --json`, { 
-    encoding: 'utf-8',
-    cwd: join(process.cwd(), 'skills/reflex-introspect/scripts'),
-    env: process.env,
-  });
-  
-  const scorecard = JSON.parse(result);
+  const introspectScript = resolve(dirname(import.meta.path), "introspect.ts");
+  const result = runBunScript(introspectScript, ["--project", resolve(projectPath), "--json"]);
+  if (result.status !== 0) {
+    console.error(`Introspect failed: ${result.stderr.trim()}`);
+    process.exit(1);
+  }
+  const scorecard = JSON.parse(result.stdout);
   
   const entry: MetricEntry = {
     timestamp: new Date().toISOString(),
@@ -183,6 +185,6 @@ if (values.record) {
   if (values.json) {
     console.log(JSON.stringify({ history, trends: analyzeTrends(history) }, null, 2));
   } else {
-    console.log(generateReport(history, values.period as string));
+    console.log(generateReport(history, values.monthly ? "monthly" : values.weekly ? "weekly" : (values.period as string)));
   }
 }

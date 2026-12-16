@@ -31,7 +31,8 @@
     "security": "bun run cli/index.ts security",
     "plan": "bun run cli/index.ts plan",
     "test": "bun test",
-    "webhook": "bun run github-app/src/server.ts"
+    "webhook": "bun run github-app/src/server.ts",
+    "typecheck": "tsc --noEmit"
   },
   "keywords": [
     "reflex",

@@ -9,27 +9,21 @@
  */
 
 import { parseArgs } from "node:util";
-import { execSync } from "node:child_process";
-import { writeFileSync, existsSync, readFileSync } from "node:fs";
+import { runFile } from "../../reflex-core/scripts/safety.ts";
+import { copyFileSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 function getStagedFiles(): string[] {
-  try {
-    const output = execSync('git diff --cached --name-only', { encoding: 'utf-8' });
-    return output.trim().split('\n').filter(f => f.length > 0);
-  } catch {
-    return [];
-  }
+  const result = runFile("git", ["diff", "--cached", "--name-only"]);
+  return result.status === 0
+    ? result.stdout.trim().split("\n").filter((f) => f.length > 0)
+    : [];
 }
 
 function getChangedLines(): number {
-  try {
-    const output = execSync('git diff --cached --stat', { encoding: 'utf-8' });
-    const match = output.match(/(\d+) insertion/);
-    return match ? parseInt(match[1]) : 0;
-  } catch {
-    return 0;
-  }
+  const result = runFile("git", ["diff", "--cached", "--stat"]);
+  const match = result.stdout.match(/(\d+) insertion/);
+  return match ? parseInt(match[1], 10) : 0;
 }
 
 interface CheckResult {
@@ -47,42 +41,35 @@ async function runChecks(files: string[]): Promise<CheckResult[]> {
   
   if (tsFiles.length > 0) {
     // TypeScript check
-    try {
-      execSync('npx tsc --noEmit', { encoding: 'utf-8', stdio: 'pipe' });
-      results.push({ name: "TypeScript", passed: true, message: "No type errors", autoFixable: false });
-    } catch (error: any) {
-      const output = error.stdout || error.stderr || "";
-      results.push({ 
-        name: "TypeScript", 
-        passed: false, 
-        message: output.includes("error") ? "Type errors found" : "TypeScript check failed",
-        autoFixable: false,
-      });
-    }
+    const tsc = runFile("bunx", ["tsc", "--noEmit"], { timeoutMs: 180_000 });
+    results.push({
+      name: "TypeScript",
+      passed: tsc.status === 0,
+      message: tsc.status === 0 ? "No type errors" : "Type errors found",
+      autoFixable: false,
+    });
     
     // ESLint check
-    try {
-      execSync('npx eslint --max-warnings 0 ' + tsFiles.join(' '), { encoding: 'utf-8', stdio: 'pipe' });
-      results.push({ name: "ESLint", passed: true, message: "No lint issues", autoFixable: false });
-    } catch (error: any) {
-      results.push({ 
-        name: "ESLint", 
-        passed: false, 
-        message: "Lint errors found",
-        autoFixable: true,
-      });
-    }
+    // Argument array: staged filenames can never inject shell syntax.
+    const eslint = runFile("bunx", ["eslint", "--max-warnings", "0", ...tsFiles], { timeoutMs: 180_000 });
+    results.push({
+      name: "ESLint",
+      passed: eslint.status === 0,
+      message: eslint.status === 0 ? "No lint issues" : "Lint errors found",
+      autoFixable: true,
+    });
   }
   
   // Check 2: Test files
   const testFiles = files.filter(f => /\.(test|spec)\.(ts|tsx|js|jsx)$/.test(f));
   if (testFiles.length > 0) {
-    try {
-      execSync('npx vitest run --passWithNoTests', { encoding: 'utf-8', stdio: 'pipe' });
-      results.push({ name: "Tests", passed: true, message: "Tests passed", autoFixable: false });
-    } catch {
-      results.push({ name: "Tests", passed: false, message: "Tests failed", autoFixable: false });
-    }
+    const tests = runFile("bun", ["test"], { timeoutMs: 300_000 });
+    results.push({
+      name: "Tests",
+      passed: tests.status === 0,
+      message: tests.status === 0 ? "Tests passed" : "Tests failed",
+      autoFixable: false,
+    });
   }
   
   // Check 3: No console.log
@@ -186,18 +173,28 @@ function generateReport(results: CheckResult[], files: string[]): string {
 }
 
 function installHook(): void {
-  const hookPath = join(process.cwd(), '.git', 'hooks', 'pre-commit');
+  const gitDir = runFile("git", ["rev-parse", "--git-dir"]);
+  if (gitDir.status !== 0) {
+    console.error("Not a git repository; cannot install hook.");
+    process.exit(1);
+  }
+  const hookPath = join(gitDir.stdout.trim(), "hooks", "pre-commit");
+  if (existsSync(hookPath)) {
+    const backupPath = `${hookPath}.reflex-backup-${Date.now()}`;
+    copyFileSync(hookPath, backupPath);
+    console.log(`Existing hook backed up to: ${backupPath}`);
+  }
   const hookContent = `#!/bin/sh
 # Reflex pre-commit hook
-bun reflex pre-commit
-if [ $? -ne 0 ]; then
+reflex pre-commit
+status=$?
+if [ $status -ne 0 ]; then
   echo "Reflex pre-commit checks failed. Fix issues before committing."
   exit 1
 fi
 `;
-  
   writeFileSync(hookPath, hookContent, { mode: 0o755 });
-  console.log(`\n✅ Pre-commit hook installed at: ${hookPath}\n`);
+  console.log(`\nPre-commit hook installed at: ${hookPath}\n`);
 }
 
 // Main
@@ -253,12 +250,13 @@ if (values.fix) {
   for (const fix of toFix) {
     if (fix.name === "ESLint") {
       console.log(`\n  Auto-fixing ESLint issues...`);
-      try {
-        execSync('npx eslint --fix ' + stagedFiles.filter(f => /\.(ts|tsx|js|jsx)$/.test(f)).join(' '), { stdio: 'inherit' });
-        console.log("  ✅ Fixed ESLint issues\n");
-      } catch {
-        console.log("  ⚠️  Some issues couldn't be auto-fixed\n");
-      }
+      const fixFiles = stagedFiles.filter((f) => /\.(ts|tsx|js|jsx)$/.test(f));
+      const fixResult = runFile("bunx", ["eslint", "--fix", ...fixFiles], { timeoutMs: 180_000 });
+      console.log(
+        fixResult.status === 0
+          ? "  Fixed ESLint issues\n"
+          : "  Some issues could not be auto-fixed\n",
+      );
     }
   }
   

@@ -227,12 +227,12 @@ Examples:
 const risk = calculateRiskScore({
   filesChanged: values.files ? parseInt(values.files as string) : undefined,
   linesChanged: values.lines ? parseInt(values.lines as string) : undefined,
-  hasDatabase: values.database,
-  hasAuth: values.auth,
-  hasPayment: values.payment,
+  hasDatabase: values.database as boolean,
+  hasAuth: values.auth as boolean,
+  hasPayment: values.payment as boolean,
   hasTests: values.tests === "yes",
   testCoverage: values.coverage ? parseInt(values.coverage as string) : undefined,
-  breakingChanges: values.breaking,
+  breakingChanges: values.breaking as boolean,
   newDependencies: values.deps ? parseInt(values.deps as string) : undefined,
 });
 

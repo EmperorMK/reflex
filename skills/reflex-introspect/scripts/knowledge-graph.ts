@@ -289,7 +289,7 @@ console.log(`\n🗺️  Building knowledge graph for: ${projectPath}\n`);
 
 const graph = await buildGraph(projectPath);
 
-const question = values.question || positionals.slice(2).join(' ');
+const question = (typeof values.question === 'string' ? values.question : '') || positionals.join(' ');
 
 if (question) {
   const answer = answerQuestion(graph, question);

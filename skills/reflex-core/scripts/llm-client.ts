@@ -9,14 +9,7 @@
 import { parseArgs } from "node:util";
 
 // Import context builder
-import { 
-  buildSystemContext, 
-  buildPrompt, 
-  loadMemory, 
-  loadState,
-  MemoryStore,
-  ReflexState
-} from "./context.ts";
+import { buildSystemContext, buildPrompt } from "./context.ts";
 
 // Detect default provider: explicit REFLEX_LLM_PROVIDER wins, else local Ollama.
 function detectDefaultProvider(): "ollama" | "openai" | "anthropic" {
@@ -99,6 +92,7 @@ export async function callLLMWithContext(
   if (config.provider === "ollama") {
     const response = await fetch(`${config.endpoint}/api/generate`, {
       method: "POST",
+      signal: AbortSignal.timeout(120_000),
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         model: config.model,
@@ -115,7 +109,7 @@ export async function callLLMWithContext(
       throw new Error(`Ollama error: ${response.status}`);
     }
     
-    const data = await response.json();
+    const data = (await response.json()) as { response?: string };
     return data.response || "";
   }
   
@@ -123,6 +117,7 @@ export async function callLLMWithContext(
   if (config.provider === "anthropic") {
     const response = await fetch(`${config.endpoint}/messages`, {
       method: "POST",
+      signal: AbortSignal.timeout(120_000),
       headers: {
         "x-api-key": config.apiKey,
         "anthropic-version": "2023-06-01",
@@ -141,10 +136,10 @@ export async function callLLMWithContext(
       throw new Error(`Anthropic API error: ${response.status} ${error}`);
     }
 
-    const data = await response.json();
+    const data = (await response.json()) as { content?: Array<{ type?: string; text?: string }> };
     return (data.content || [])
-      .filter((block: any) => block.type === "text")
-      .map((block: any) => block.text)
+      .filter((block: { type?: string; text?: string }) => block.type === "text")
+      .map((block: { text?: string }) => block.text ?? "")
       .join("");
   }
 
@@ -168,7 +163,7 @@ export async function callLLMWithContext(
     throw new Error(`OpenAI API error: ${response.status} ${error}`);
   }
   
-  const data = await response.json();
+  const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
   return data.choices?.[0]?.message?.content || "";
 }
 
@@ -262,28 +257,30 @@ Only output valid JSON. No explanation.`;
 
   const response = await callLLMWithContext(prompt);
   
-  // Parse JSON from response
-  try {
-    // Try to extract JSON from response
-    const jsonMatch = response.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      return JSON.parse(jsonMatch[0]);
-    }
-    throw new Error("No valid JSON in response");
-  } catch (e) {
-    // Return a simple proposal
-    return {
-      description: `Improve ${metric} (parsing failed)`,
-      files: [{
-        path: targetFile,
-        changes: [{
-          type: "replace",
-          oldContent: currentContent,
-          newContent: response,
-        }],
-      }],
-    };
+  // Parse JSON from response. An unparseable response aborts: raw model
+  // output must never become a whole-file replacement.
+  const jsonMatch = response.match(/\{[\s\S]*\}/);
+  if (!jsonMatch) {
+    throw new Error("LLM fix proposal was not valid JSON; aborting without writing");
   }
+  const parsed = JSON.parse(jsonMatch[0]) as {
+    description?: unknown;
+    files?: Array<{ path?: unknown; changes?: Array<{ type?: unknown; newContent?: unknown; oldContent?: unknown; location?: { after?: unknown } }> }>;
+  };
+  if (typeof parsed.description !== "string" || !Array.isArray(parsed.files) || parsed.files.length === 0) {
+    throw new Error("LLM fix proposal missing description/files; aborting without writing");
+  }
+  for (const file of parsed.files) {
+    if (typeof file.path !== "string" || !Array.isArray(file.changes) || file.changes.length === 0) {
+      throw new Error("LLM fix proposal has a malformed file entry; aborting without writing");
+    }
+    for (const change of file.changes) {
+      if ((change.type !== "replace" && change.type !== "insert") || typeof change.newContent !== "string") {
+        throw new Error("LLM fix proposal has a malformed change; aborting without writing");
+      }
+    }
+  }
+  return parsed as Awaited<ReturnType<typeof generateFix>>;
 }
 
 // CLI interface

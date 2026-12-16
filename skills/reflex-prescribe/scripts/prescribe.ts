@@ -82,9 +82,12 @@ function getPlaybook(metric: string, status: string): string | null {
   return map[metric]?.[statusKey] || null;
 }
 
-function generateSeedSpec(metric: string, playbookId: string, scorecard: any): any {
+interface ScorecardMetric { name: string; value: number; target: number; status: string }
+interface Scorecard { metrics: ScorecardMetric[]; weakestMetric: string }
+
+function generateSeedSpec(metric: string, playbookId: string, scorecard: Scorecard) {
   const playbook = PLAYBOOKS[playbookId];
-  const metricData = scorecard.metrics.find((m: any) => m.name === metric);
+  const metricData = scorecard.metrics.find((m) => m.name === metric);
 
   return {
     id: "rx-" + Date.now() + "-" + metric,
@@ -103,9 +106,9 @@ function generateSeedSpec(metric: string, playbookId: string, scorecard: any): a
       "Use project's existing patterns and conventions",
     ],
     targetFiles: ["src/**/*.ts", "src/**/*.tsx"],
-    metricCommand: "reflex introspect --metric " + metric + " --json",
+    metricName: null, // prescriptions never carry shell commands; see evolve safety gates
     maxIterations: 10,
-    governorRules: { blastRadius: 10, regressionThreshold: 0.02 },
+    governorRules: { blastRadius: 5, regressionThreshold: 0.02 },
   };
 }
 
@@ -126,9 +129,9 @@ async function main() {
     process.exit(1);
   }
 
-  const scorecard = JSON.parse(readFileSync(scorecardPath, "utf-8"));
+  const scorecard = JSON.parse(readFileSync(scorecardPath, "utf-8")) as Scorecard;
   const weakestMetric = scorecard.weakestMetric;
-  const weakestData = scorecard.metrics.find((m: any) => m.name === weakestMetric);
+  const weakestData = scorecard.metrics.find((m) => m.name === weakestMetric);
 
   if (!weakestData) {
     console.error("Error: Could not find weakest metric in scorecard");
@@ -186,4 +189,4 @@ async function main() {
   console.log("Prescription saved to: " + outputPath + "\n");
 }
 
-main().catch(console.error);
+main().catch((e) => { console.error(e); process.exit(1); });

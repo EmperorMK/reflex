@@ -1,79 +1,44 @@
 #!/bin/bash
-# Reflex Installer
+# Reflex Installer - local install, preserves the repo layout the CLI expects.
+set -euo pipefail
 
-set -e
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+INSTALL_DIR="${REFLEX_INSTALL_DIR:-$HOME/.reflex/app}"
+BIN_DIR="${REFLEX_BIN_DIR:-$HOME/.local/bin}"
 
-echo ""
-echo "    ╭─────────────────────────────╮"
-echo "    │                             │"
-echo "    │          R E F L E X        │"
-echo "    │                             │"
-echo "    │      Your code's reflex     │"
-echo "    ╰─────────────────────────────╯"
-echo ""
+if ! command -v bun >/dev/null 2>&1; then
+  echo "Bun is required: install from https://bun.sh" >&2
+  exit 1
+fi
 
-# Colors
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m'
-
-echo -e "${GREEN}Reflex Installer${NC}"
-echo "=============================="
-echo ""
-
-# Local install only: Reflex runs on your machine with Bun.
-echo "Installing to standalone Bun environment"
-SKILLS_DIR="${REFLEX_SKILLS_DIR:-$(pwd)/Skills}"
-
-# Create directories
-mkdir -p "$SKILLS_DIR"
-
-# Copy skills
-echo ""
-echo "Installing Reflex skills..."
-
-SKILLS=(
-  "reflex-introspect"
-  "reflex-prescribe"
-  "reflex-evolve"
-  "reflex-interview"
-  "reflex-eval"
-  "reflex-unstuck"
-  "reflex-loop"
-  "reflex-security"
-  "reflex-planner"
-  "reflex-simulate"
-  "reflex-memory"
-  "reflex-context"
-  "reflex-wizard"
-)
-
-for skill in "${SKILLS[@]}"; do
-  if [ -d "$skill" ]; then
-    cp -r "$skill" "$SKILLS_DIR/"
-    echo "  [OK] $skill"
+for required in cli/index.ts skills/reflex-core/scripts/llm-client.ts skills/reflex-introspect/scripts/introspect.ts; do
+  if [ ! -f "$SCRIPT_DIR/$required" ]; then
+    echo "Missing $required in $SCRIPT_DIR; run install.sh from a Reflex checkout." >&2
+    exit 1
   fi
 done
 
-# Copy CLI and config
-cp -r cli "$SKILLS_DIR/" 2>/dev/null || true
-cp reflex.config.ts "$SKILLS_DIR/" 2>/dev/null || true
-cp package.json "$SKILLS_DIR/" 2>/dev/null || true
-cp reflex-logo.svg "$SKILLS_DIR/" 2>/dev/null || true
+echo "Installing Reflex to $INSTALL_DIR"
+mkdir -p "$INSTALL_DIR" "$BIN_DIR"
 
-echo ""
-echo -e "${GREEN}Installation complete!${NC}"
-echo ""
-echo "Quick start:"
-echo "  cd $SKILLS_DIR"
-echo "  bun cli/index.ts --help"
-echo "  bun cli/index.ts check --project /path/to/app"
-echo ""
-echo "LLM configuration:"
-echo "  # Default LLM is local Ollama, no key needed. Optional cloud providers:"
-echo "  export REFLEX_LLM_PROVIDER=openai    # or anthropic"
-echo "  export REFLEX_LLM_API_KEY=sk-..."
-echo ""
-echo "GitHub URL support:"
-echo "  bun cli/index.ts check https://github.com/user/repo"
+# Preserve layout: cli/, skills/, github-app/ side by side, config at root.
+rm -rf "$INSTALL_DIR/cli" "$INSTALL_DIR/skills" "$INSTALL_DIR/github-app"
+cp -r "$SCRIPT_DIR/cli" "$INSTALL_DIR/cli"
+cp -r "$SCRIPT_DIR/skills" "$INSTALL_DIR/skills"
+cp -r "$SCRIPT_DIR/github-app" "$INSTALL_DIR/github-app"
+cp "$SCRIPT_DIR/reflex.config.ts" "$INSTALL_DIR/reflex.config.ts"
+cp "$SCRIPT_DIR/package.json" "$INSTALL_DIR/package.json"
+[ -f "$SCRIPT_DIR/reflex-logo.svg" ] && cp "$SCRIPT_DIR/reflex-logo.svg" "$INSTALL_DIR/reflex-logo.svg"
+
+chmod +x "$INSTALL_DIR/cli/index.ts" 2>/dev/null || true
+
+cat > "$BIN_DIR/reflex" <<LAUNCHER
+#!/bin/sh
+exec bun "$INSTALL_DIR/cli/index.ts" "\$@"
+LAUNCHER
+chmod +x "$BIN_DIR/reflex"
+
+echo "Installation complete."
+echo "  Launcher: $BIN_DIR/reflex"
+echo "  Try: $BIN_DIR/reflex --help"
+echo "  Default LLM is local Ollama, no key needed."

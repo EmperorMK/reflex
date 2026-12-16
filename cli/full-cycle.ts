@@ -6,7 +6,7 @@
  */
 
 import { parseArgs } from "node:util";
-import { spawnSync, execSync } from "node:child_process";
+import { cloneGitHubRepo, isGitHubRef, runBunScript, type ClonedRepo } from "../skills/reflex-core/scripts/safety.ts";
 import { resolve, dirname, join } from "node:path";
 import { existsSync, mkdirSync, writeFileSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,22 +14,20 @@ import { tmpdir } from "node:os";
 const REFLEX_ROOT = dirname(dirname(import.meta.path));
 const SKILLS_DIR = join(REFLEX_ROOT, "skills");
 
-function runScript(skill: string, script: string, args: string[]): { stdout: string; stderr: string; exitCode: number } {
+function runScript(
+  skill: string,
+  script: string,
+  args: string[],
+  keepEnv = false,
+): { stdout: string; stderr: string; exitCode: number } {
   const scriptPath = skill === "cli"
     ? join(REFLEX_ROOT, "cli", script)
     : join(SKILLS_DIR, skill, "scripts", script);
-  
-  const result = spawnSync("bun", ["run", scriptPath, ...args], {
-    encoding: "utf-8",
-    env: process.env,
-    timeout: 300000, // 5 minutes max
+  const result = runBunScript(scriptPath, args, {
+    timeoutMs: 300_000,
+    env: keepEnv ? process.env : undefined,
   });
-  
-  return {
-    stdout: result.stdout || "",
-    stderr: result.stderr || "",
-    exitCode: result.status ?? 1,
-  };
+  return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status };
 }
 
 // === MAIN EXECUTION ===
@@ -39,6 +37,7 @@ const { values } = parseArgs({
     project: { type: "string", short: "p", default: process.cwd() },
     max: { type: "string", default: "1" },
     "dry-run": { type: "boolean", default: false },
+    apply: { type: "boolean", default: false },
     json: { type: "boolean", default: false },
     help: { type: "boolean", short: "h", default: false },
   },
@@ -60,53 +59,27 @@ Options:
   -h, --help             Show this help
 
 Process:
-  1. Introspect - Measure 10 code health metrics
-  2. Prescribe - Select from 17 playbooks
-  3. Evolve - Execute fix via LLM
-  4. Verify - Check improvement, revert if regression
+  1. Introspect - Read-only scorecard (unmeasured metrics excluded)
+  2. Prescribe - Select a playbook prescription
+  3. Evolve - Dry-run proposal by default; writes only with --apply
+  4. Verify - Re-introspect after an applied cycle
+
+Without --apply nothing in the target project is modified.
 `);
   process.exit(0);
 }
 
 let projectArg = values.project as string;
-let clonedDir: string | null = null;
+let cloned: ClonedRepo | null = null;
 
-// Handle GitHub URLs
-if (projectArg.includes('github.com') || projectArg.match(/^[\w-]+\/[\w-]+$/)) {
+if (isGitHubRef(projectArg)) {
   console.log(`Analyzing project: ${projectArg}`);
-  console.error('Fetching from GitHub...');
-  
-  let owner: string, repo: string;
-  
-  if (projectArg.startsWith('http')) {
-    const url = new URL(projectArg);
-    const parts = url.pathname.split('/').filter(Boolean);
-    owner = parts[0];
-    repo = parts[1]?.replace('.git', '') || '';
-  } else {
-    const parts = projectArg.split('/');
-    owner = parts[0];
-    repo = parts[1] || '';
-  }
-  
-  if (!owner || !repo) {
-    console.error('Invalid repository format. Use: username/repo or https://github.com/username/repo');
-    process.exit(1);
-  }
-  
-  // Clone to temp directory
-  clonedDir = `/tmp/reflex-repo-${Date.now()}`;
-  const cloneUrl = `https://github.com/${owner}/${repo}.git`;
-  
+  console.error("Fetching from GitHub (read-only clone)...");
   try {
-    execSync(`git clone --depth 1 ${cloneUrl} ${clonedDir}`, { 
-      encoding: 'utf-8', 
-      timeout: 60000,
-      stdio: ['pipe', 'pipe', 'pipe'] 
-    });
-    projectArg = clonedDir;
-  } catch (e: any) {
-    console.error(`Failed to clone repository: ${e.message}`);
+    cloned = cloneGitHubRepo(projectArg);
+    projectArg = cloned.dir;
+  } catch (error) {
+    console.error((error as Error).message);
     process.exit(1);
   }
 }
@@ -156,7 +129,7 @@ while (cycleCount < maxCycles && improved) {
   // Save scorecard
   writeFileSync(scorecardPath, introspectResult.stdout);
   
-  let scorecard: any;
+  let scorecard: { compositeScore: number; weakestMetric: string };
   try {
     scorecard = JSON.parse(introspectResult.stdout);
   } catch {
@@ -168,7 +141,7 @@ while (cycleCount < maxCycles && improved) {
   console.log(`Weakest metric: ${scorecard.weakestMetric}`);
   
   // Check if we're already at target
-  if (scorecard.composite >= 95) {
+  if (scorecard.compositeScore >= 95) {
     console.log("\nTarget score reached (95+). Stopping.");
     improved = false;
     break;
@@ -180,7 +153,7 @@ while (cycleCount < maxCycles && improved) {
   const prescriptionPath = join(tempDir, `prescription-${cycleCount}.json`);
   const prescribeResult = runScript("reflex-prescribe", "prescribe.ts", [
     "--scorecard", scorecardPath,
-    "--output", tempDir,
+    "--output", prescriptionPath,
     "--json",
   ]);
   
@@ -189,7 +162,7 @@ while (cycleCount < maxCycles && improved) {
     break;
   }
   
-  let prescription: any;
+  let prescription: { id: string; playbook: string; playbookName: string; autoApprove?: boolean; goal: string; targetFiles?: string[] };
   try {
     prescription = JSON.parse(prescribeResult.stdout);
   } catch {
@@ -200,19 +173,24 @@ while (cycleCount < maxCycles && improved) {
   console.log(`Playbook: ${prescription.playbook} - ${prescription.playbookName}`);
   console.log(`Auto-approve: ${prescription.autoApprove ? "Yes" : "No"}`);
   
-  if (!prescription.autoApprove && !dryRun) {
-    console.log("\nGovernor: This playbook requires human approval.");
-    console.log("To execute, run:");
-    console.log(`  reflex evolve --prescription ${prescriptionPath}`);
-    improved = false;
-    break;
+  const apply = (values.apply as boolean) && !dryRun;
+  if (apply && !prescription.autoApprove) {
+    console.log("\nGovernor: prescription is not auto-approved; --apply still requires");
+    console.log("you to review the dry-run proposal first. Running proposal only.");
   }
   
   // Step 3: Evolve
   console.log("\n--- Step 3: Evolve ---\n");
   
-  if (dryRun) {
-    console.log("Dry run: Skipping execution");
+  if (!apply) {
+    console.log("Dry run (default): generating proposal, writing nothing in the project");
+    const proposalResult = runScript("reflex-evolve", "evolve.ts", [
+      "--prescription", prescriptionPath,
+      "--project", project,
+      "--output", join(tempDir, `proposal-${cycleCount}.json`),
+    ], true);
+    console.log(proposalResult.stdout);
+    if (proposalResult.exitCode !== 0) console.error(proposalResult.stderr);
     console.log("\nProposed fix:");
     console.log(`  Playbook: ${prescription.playbookName}`);
     console.log(`  Target: ${prescription.goal}`);
@@ -220,9 +198,10 @@ while (cycleCount < maxCycles && improved) {
     improved = false;
   } else {
     const evolveResult = runScript("reflex-evolve", "evolve.ts", [
-      "--prescription", join(tempDir, `${prescription.id}.json`),
+      "--prescription", prescriptionPath,
       "--project", project,
-    ]);
+      "--apply",
+    ], true);
     
     if (evolveResult.exitCode !== 0) {
       console.error("Evolve failed:", evolveResult.stderr);
@@ -246,7 +225,7 @@ while (cycleCount < maxCycles && improved) {
       break;
     }
     
-    let verifyScorecard: any;
+    let verifyScorecard: { compositeScore: number };
     try {
       verifyScorecard = JSON.parse(verifyResult.stdout);
     } catch {
@@ -261,7 +240,9 @@ while (cycleCount < maxCycles && improved) {
     console.log(`Delta: ${delta >= 0 ? "+" : ""}${delta}`);
     
     if (delta < -2) {
-      console.log("\nRegression detected (>2% drop). Reverting...");
+      console.log("\nRegression detected (>2 point drop). Evolve backups are preserved");
+      console.log("under .reflex-backup/ in the project; restore from there to revert.");
+      console.log("Full-cycle does not silently claim a revert it did not perform.");
       improved = false;
     } else if (delta > 0) {
       console.log("\nImprovement confirmed. Continuing...");
@@ -279,9 +260,6 @@ console.log(`Cycles run: ${cycleCount}`);
 console.log(`Project: ${project}`);
 console.log("=".repeat(60) + "\n");
 
-// Cleanup cloned directory
-if (clonedDir && existsSync(clonedDir)) {
-  try {
-    rmSync(clonedDir, { recursive: true });
-  } catch {}
-}
+// Cleanup temp scorecards and any cloned directory
+try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
+cloned?.cleanup();

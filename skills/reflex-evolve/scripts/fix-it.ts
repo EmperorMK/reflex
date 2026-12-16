@@ -1,238 +1,147 @@
 #!/usr/bin/env bun
 /**
- * Reflex Fix It - One-click auto-fix for beginners
- * 
- * Usage: reflex fix
- * 
- * Analyzes, identifies problems, and fixes them automatically.
- * Perfect for vibecoders who just want their code to work.
+ * Reflex Fix It - report-first issue finder.
+ *
+ * Phase 0 safety: default is report-only. This script never runs
+ * package managers, formatters, or linters with write flags against
+ * your project. The old "safe" mode ran npm audit fix --force,
+ * bun update, prettier --write ., and eslint --fix with no backup;
+ * all of that is removed. Recommendations are printed for you to run
+ * deliberately, or handled by the Phase 2 patch loop with backups
+ * and verification.
  */
 
 import { parseArgs } from "node:util";
-import { execSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve, basename } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { runBunScript } from "../../reflex-core/scripts/safety.ts";
 
-const { values } = parseArgs({
-  options: {
-    project: { type: "string", short: "p", default: "." },
-    "dry-run": { type: "boolean", default: false },
-    "max-fixes": { type: "string", default: "10" },
-    safe: { type: "boolean", default: true },
-    help: { type: "boolean", short: "h", default: false },
-  },
-  strict: false,
-});
-
-if (values.help) {
-  console.log(`
-Reflex Fix It - One-click auto-fix
-
-Usage:
-  reflex fix                    Fix all auto-fixable issues
-  reflex fix --dry-run          Show what would be fixed
-  reflex fix --max-fixes 5      Limit to 5 fixes
-  reflex fix --no-safe          Allow risky fixes
-
-What it does:
-  1. Runs introspect to find issues
-  2. Identifies auto-fixable problems
-  3. Applies fixes one by one
-  4. Verifies each fix worked
-  5. Shows summary of changes
-
-Safe mode (default):
-  - Only fixes that can't break code
-  - Lint auto-fixes, formatting, obvious type fixes
-  - Skips anything risky
-
-Risky mode (--no-safe):
-  - Also applies structural refactors
-  - May require review after
-`);
-  process.exit(0);
+interface ScorecardMetric {
+  name: string;
+  value: number;
+  score: number;
+  measured: boolean;
+  details: string;
 }
 
-const projectPath = resolve(values.project as string);
-const dryRun = values["dry-run"] as boolean;
-const maxFixes = parseInt(values["max-fixes"] as string);
-const safe = values.safe as boolean;
-
-console.log("\n" + "═".repeat(50));
-console.log("  Reflex Fix It — One-click code repair");
-console.log("═".repeat(50) + "\n");
-
-if (dryRun) {
-  console.log("DRY RUN MODE: No changes will be made\n");
-}
-
-// Step 1: Analyze
-console.log("🔍 Analyzing your code...\n");
-
-const scorecardJson = execSync(
-  `bun ${__dirname}/../reflex-introspect/scripts/introspect.ts --project "${projectPath}" --json`,
-  { encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"] }
-);
-
-const scorecard = JSON.parse(scorecardJson);
-
-// Step 2: Identify fixable issues
-interface FixableIssue {
+export interface Recommendation {
   metric: string;
   severity: "low" | "medium" | "high";
-  autoFixable: boolean;
-  safe: boolean;
-  fix: string;
-  command: string;
+  advice: string;
 }
 
-const fixableIssues: FixableIssue[] = [];
+export function recommendationsFor(metrics: ScorecardMetric[]): Recommendation[] {
+  const recommendations: Recommendation[] = [];
+  const byName = new Map(metrics.map((m) => [m.name, m]));
 
-// Lint issues - always auto-fixable
-if (scorecard.metrics.find((m: any) => m.name === "Lint Hygiene")?.value < 100) {
-  fixableIssues.push({
-    metric: "Lint Hygiene",
-    severity: "medium",
-    autoFixable: true,
-    safe: true,
-    fix: "Run linter auto-fix",
-    command: "eslint --fix . --ext .ts,.tsx,.js,.jsx 2>/dev/null || true",
-  });
-}
-
-// Type issues - partially auto-fixable
-const typeMetric = scorecard.metrics.find((m: any) => m.name === "Type Integrity");
-if (typeMetric && typeMetric.value < 95) {
-  fixableIssues.push({
-    metric: "Type Integrity",
-    severity: "high",
-    autoFixable: true,
-    safe: safe,
-    fix: "Add type annotations and remove 'any'",
-    command: "tsc --noEmit 2>&1 | head -20", // Show errors, actual fix via LLM
-  });
-}
-
-// Vulnerabilities - auto-fixable via npm audit fix
-const vulnMetric = scorecard.metrics.find((m: any) => m.name === "Vulnerability Score");
-if (vulnMetric && vulnMetric.value > 0) {
-  fixableIssues.push({
-    metric: "Vulnerability Score",
-    severity: "high",
-    autoFixable: true,
-    safe: true,
-    fix: "Apply security patches",
-    command: "npm audit fix --force 2>/dev/null || bun audit fix 2>/dev/null || true",
-  });
-}
-
-// Dependency freshness - auto-fixable
-const depMetric = scorecard.metrics.find((m: any) => m.name === "Dependency Freshness");
-if (depMetric && depMetric.value < 90) {
-  fixableIssues.push({
-    metric: "Dependency Freshness",
-    severity: "low",
-    autoFixable: true,
-    safe: safe,
-    fix: "Update outdated packages",
-    command: "bun update 2>/dev/null || npm update 2>/dev/null || true",
-  });
-}
-
-// Format issues - auto-fixable
-if (existsSync(resolve(projectPath, ".prettierrc")) || existsSync(resolve(projectPath, "package.json"))) {
-  fixableIssues.push({
-    metric: "Code Formatting",
-    severity: "low",
-    autoFixable: true,
-    safe: true,
-    fix: "Format all files",
-    command: "prettier --write . 2>/dev/null || npx prettier --write . 2>/dev/null || true",
-  });
-}
-
-// Filter by safety
-const fixesToApply = fixableIssues
-  .filter(issue => safe ? issue.safe : true)
-  .slice(0, maxFixes);
-
-if (fixesToApply.length === 0) {
-  console.log("✅ No auto-fixable issues found!\n");
-  console.log("Your code is in good shape. If you want deeper fixes:");
-  console.log("  reflex full-cycle --project .\n");
-  process.exit(0);
-}
-
-// Step 3: Show what will be fixed
-console.log("📋 Found " + fixableIssues.length + " fixable issues:\n");
-
-fixesToApply.forEach((issue, i) => {
-  const severityIcon = issue.severity === "high" ? "🔴" : issue.severity === "medium" ? "🟡" : "🟢";
-  const safeIcon = issue.safe ? "✓ safe" : "⚠ may need review";
-  console.log(`  ${i + 1}. ${severityIcon} ${issue.metric} — ${issue.fix} (${safeIcon})`);
-});
-
-console.log("\n");
-
-if (dryRun) {
-  console.log("Run without --dry-run to apply these fixes.\n");
-  process.exit(0);
-}
-
-// Step 4: Apply fixes
-console.log("🔧 Applying fixes...\n");
-
-let successCount = 0;
-let failCount = 0;
-
-for (const issue of fixesToApply) {
-  console.log(`  Fixing: ${issue.metric}...`);
-  
-  try {
-    execSync(issue.command, { 
-      cwd: projectPath, 
-      encoding: "utf-8",
-      stdio: ["pipe", "pipe", "pipe"],
-      timeout: 30000
+  const consistency = byName.get("codeConsistency");
+  if (consistency?.measured && consistency.score < 100) {
+    recommendations.push({
+      metric: "codeConsistency",
+      severity: "medium",
+      advice: "Configure a linter and run it yourself with its fix flag after reviewing what it changes. Reflex will not run it for you in Phase 0.",
     });
-    console.log(`  ✅ Fixed: ${issue.metric}\n`);
-    successCount++;
-  } catch (error: any) {
-    console.log(`  ⚠️  Partial: ${issue.metric} — some issues may need manual fix\n`);
-    failCount++;
   }
+
+  const typeSafety = byName.get("typeSafety");
+  if (typeSafety?.measured && typeSafety.value < 95) {
+    recommendations.push({
+      metric: "typeSafety",
+      severity: "high",
+      advice: "Run your typechecker (for example: bun run typecheck) and fix reported errors. Tighten tsconfig strict flags gradually.",
+    });
+  }
+
+  const deps = byName.get("dependencyHealth");
+  if (deps?.measured && deps.value < 100) {
+    recommendations.push({
+      metric: "dependencyHealth",
+      severity: "high",
+      advice: "Pin unpinned dependencies and review updates manually with tests. Reflex never runs audit fix or update commands for you.",
+    });
+  }
+
+  const coverage = byName.get("testCoverage");
+  if (coverage && !coverage.measured) {
+    recommendations.push({
+      metric: "testCoverage",
+      severity: "medium",
+      advice: "No coverage report found. Run your test suite with coverage yourself so Reflex can read the report.",
+    });
+  }
+
+  return recommendations;
 }
 
-// Step 5: Re-run introspect to show improvement
-console.log("🔄 Re-analyzing to verify improvements...\n");
+function main(): void {
+  const { values } = parseArgs({
+    options: {
+      project: { type: "string", short: "p", default: "." },
+      "dry-run": { type: "boolean", default: true },
+      json: { type: "boolean", default: false },
+      help: { type: "boolean", short: "h", default: false },
+    },
+    strict: false,
+  });
 
-const newScorecardJson = execSync(
-  `bun ${__dirname}/../reflex-introspect/scripts/introspect.ts --project "${projectPath}" --json`,
-  { encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"] }
-);
+  if (values.help) {
+    console.log(`
+Reflex Fix It - report-first issue finder
 
-const newScorecard = JSON.parse(newScorecardJson);
+Usage:
+  reflex fix [--project <dir>] [--json]
 
-// Step 6: Summary
-console.log("═".repeat(50));
-console.log("  FIX SUMMARY");
-console.log("═".repeat(50) + "\n");
+Report-only: analyzes the project read-only and prints recommendations.
+It does not modify files, update packages, or run formatters/linters.
+Automatic patching with backups and verification is the Phase 2 loop;
+use reflex evolve --prescription <file> for proposal-based changes.
+`);
+    return;
+  }
 
-console.log(`  Fixes applied: ${successCount}`);
-console.log(`  Fixes partial: ${failCount}`);
-console.log(`\n  Score before: ${scorecard.compositeScore}`);
-console.log(`  Score after:  ${newScorecard.compositeScore}`);
+  const projectPath = resolve(values.project as string);
+  if (!existsSync(projectPath)) {
+    console.error(`Project not found: ${projectPath}`);
+    process.exitCode = 1;
+    return;
+  }
 
-const improvement = newScorecard.compositeScore - scorecard.compositeScore;
-if (improvement > 0) {
-  console.log(`\n  📈 Improved by: +${improvement} points\n`);
-} else if (improvement === 0) {
-  console.log(`\n  ➡️  Score unchanged (fixes may need time to take effect)\n`);
-} else {
-  console.log(`\n  ⚠️ Score dropped by ${improvement} — check recent changes\n`);
+  const introspectScript = resolve(
+    dirname(import.meta.path),
+    "../../reflex-introspect/scripts/introspect.ts",
+  );
+  const result = runBunScript(introspectScript, ["--project", projectPath, "--json"]);
+  if (result.status !== 0) {
+    console.error(`Introspect failed: ${result.stderr.trim()}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const scorecard = JSON.parse(result.stdout) as {
+    compositeScore: number;
+    weakestMetric: string;
+    metrics: ScorecardMetric[];
+  };
+  const recommendations = recommendationsFor(scorecard.metrics);
+
+  if (values.json) {
+    console.log(JSON.stringify({ scorecard, recommendations, applied: [] }, null, 2));
+    return;
+  }
+
+  console.log("\nReflex Fix It (report-only)\n");
+  console.log(`Composite (measured metrics): ${scorecard.compositeScore}/100`);
+  console.log(`Weakest measured metric: ${scorecard.weakestMetric}\n`);
+  if (recommendations.length === 0) {
+    console.log("No recommendations. Measured metrics look healthy.");
+  } else {
+    console.log("Recommendations (nothing was changed):\n");
+    recommendations.forEach((rec, i) => {
+      console.log(`  ${i + 1}. [${rec.severity}] ${rec.metric}`);
+      console.log(`     ${rec.advice}\n`);
+    });
+  }
+  console.log("For proposal-based changes: reflex prescribe, then reflex evolve (dry-run by default).");
 }
 
-console.log("═".repeat(50) + "\n");
-
-console.log("Want deeper fixes? Run:");
-console.log("  reflex full-cycle --project .\n");
+if (import.meta.main) main();

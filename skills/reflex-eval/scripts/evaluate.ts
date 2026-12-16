@@ -8,7 +8,7 @@
  */
 
 import { parseArgs } from "node:util";
-import { execSync } from "node:child_process";
+import { runFile } from "../../reflex-core/scripts/safety.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -18,6 +18,7 @@ const { values } = parseArgs({
     seed: { type: "string", short: "s" },
     stage: { type: "string", default: "all" },
     verbose: { type: "boolean", default: false },
+    "run-target-code": { type: "boolean", default: false },
     help: { type: "boolean", short: "h", default: false },
   },
   strict: false,
@@ -54,65 +55,34 @@ interface StageResult {
   details: string[];
 }
 
-function runStage1(projectPath: string): StageResult {
+function runStage1(projectPath: string, runTargetCode: boolean): StageResult {
   const details: string[] = [];
+  if (!runTargetCode) {
+    details.push("Skipped: stage 1 executes the target project's typecheck, lint, and tests.");
+    details.push("Re-run with --run-target-code only for a project you trust. Environment is scrubbed of secrets when it runs.");
+    return { stage: 1, passed: false, score: 0, details };
+  }
   let score = 0;
   let passed = true;
 
-  // Check TypeScript compilation
-  try {
-    execSync("npx tsc --noEmit", { cwd: projectPath, stdio: "pipe" });
-    details.push("✓ TypeScript compilation passed");
-    score += 25;
-  } catch {
-    details.push("✗ TypeScript compilation failed");
-    passed = false;
-  }
+  const tsc = runFile("bunx", ["tsc", "--noEmit"], { cwd: projectPath, timeoutMs: 180_000 });
+  if (tsc.status === 0) { details.push("TypeScript compilation passed"); score += 34; }
+  else { details.push("TypeScript compilation failed"); passed = false; }
 
-  // Check linting
-  try {
-    execSync("npx eslint . --max-warnings 0", { cwd: projectPath, stdio: "pipe" });
-    details.push("✓ Linting passed");
-    score += 25;
-  } catch {
-    details.push("✗ Linting issues found");
-    score += 15;
-  }
+  const eslint = runFile("bunx", ["eslint", ".", "--max-warnings", "0"], { cwd: projectPath, timeoutMs: 180_000 });
+  if (eslint.status === 0) { details.push("Linting passed"); score += 33; }
+  else { details.push("Linting issues found or eslint unavailable"); passed = false; }
 
-  // Check tests
-  try {
-    execSync("bun test", { cwd: projectPath, stdio: "pipe" });
-    details.push("✓ Tests passed");
-    score += 25;
-  } catch {
-    details.push("✗ Tests failed");
-    passed = false;
-  }
-
-  // Check coverage
-  try {
-    const result = execSync("bun test --coverage 2>/dev/null || echo 'no coverage'", { 
-      cwd: projectPath, 
-      encoding: "utf-8" 
-    });
-    if (result.includes("no coverage")) {
-      details.push("⚠ No coverage data");
-      score += 12;
-    } else {
-      details.push("✓ Coverage available");
-      score += 25;
-    }
-  } catch {
-    details.push("⚠ Coverage check skipped");
-    score += 12;
-  }
+  const tests = runFile("bun", ["test"], { cwd: projectPath, timeoutMs: 300_000 });
+  if (tests.status === 0) { details.push("Tests passed"); score += 33; }
+  else { details.push("Tests failed"); passed = false; }
 
   return { stage: 1, passed, score, details };
 }
 
 function runStage2(projectPath: string, seedPath?: string): StageResult {
   const details: string[] = [];
-  let score = 70;
+  let score = 0;
   let passed = true;
 
   details.push("Checking acceptance criteria alignment...");
@@ -121,9 +91,9 @@ function runStage2(projectPath: string, seedPath?: string): StageResult {
     const seedContent = fs.readFileSync(seedPath, "utf-8");
     const acCount = (seedContent.match(/acceptance_criteria:/gi) || []).length;
     details.push(`✓ Found ${acCount} acceptance criteria in seed`);
-    score += 10;
+    score += 50;
   } else {
-    details.push("⚠ No seed spec provided - skipping AC check");
+    details.push("No seed spec provided: acceptance criteria not checked, no points awarded");
   }
 
   // Check for common quality issues
@@ -136,10 +106,10 @@ function runStage2(projectPath: string, seedPath?: string): StageResult {
       anyCount += (content.match(/: any\b/gi) || []).length;
     }
     if (anyCount > 5) {
-      details.push(`⚠ Found ${anyCount} 'any' types`);
-      score -= 10;
+      details.push(`Found ${anyCount} 'any' types`);
     } else {
-      details.push("✓ Minimal 'any' usage");
+      details.push("Minimal 'any' usage");
+      score += 50;
     }
   }
 
@@ -149,34 +119,16 @@ function runStage2(projectPath: string, seedPath?: string): StageResult {
   return { stage: 2, passed, score, details };
 }
 
-function runStage3(projectPath: string): StageResult {
-  const details: string[] = [];
-  let score = 80;
-  let passed = true;
-
-  // Simulate multi-perspective review
-  const perspectives = [
-    { name: "Proposer", focus: "Core functionality works, minor polish needed" },
-    { name: "Devil's Advocate", focus: "Edge cases not fully covered" },
-    { name: "Synthesizer", focus: "Good enough for merge with follow-up items" },
-  ];
-
-  details.push("=== CONSENSUS REVIEW ===");
-  for (const p of perspectives) {
-    details.push(`${p.name}: ${p.focus}`);
-  }
-
-  // Simple consensus logic
-  const allAgree = perspectives.every(p => !p.focus.toLowerCase().includes("fail"));
-  if (allAgree) {
-    details.push("\n✓ CONSENSUS: Approved for merge");
-  } else {
-    details.push("\n⚠ CONSENSUS: Needs work");
-    passed = false;
-    score = 60;
-  }
-
-  return { stage: 3, passed, score, details };
+function runStage3(_projectPath: string): StageResult {
+  return {
+    stage: 3,
+    passed: false,
+    score: 0,
+    details: [
+      "Consensus review is not implemented in Phase 0.",
+      "No simulated reviewers, no invented approval. Swarm review is a later phase.",
+    ],
+  };
 }
 
 function findFiles(dir: string, ext: string): string[] {
@@ -207,7 +159,7 @@ function main(): void {
 
   if (stage === "all" || stage === "1") {
     console.log("--- Stage 1: Mechanical ---");
-    const r1 = runStage1(artifactPath);
+    const r1 = runStage1(artifactPath, values["run-target-code"] as boolean);
     results.push(r1);
     r1.details.forEach(d => console.log(`  ${d}`));
     console.log(`  Score: ${r1.score}/100 - ${r1.passed ? "PASS" : "FAIL"}\n`);

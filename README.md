@@ -6,7 +6,7 @@
 
 **Your code's reflex. Quality on automatic.**
 
-Reflex is a self-enhancing code quality system. It measures 10 code health metrics, identifies the weakest area, generates a remediation plan from 17 playbooks, executes fixes autonomously, and verifies the results.
+Reflex is a fully local coding agent swarm in progress: it will catch code errors and vulnerabilities and patch them automatically, on your machine, with local models by default. Phase 0 (foundations and safety gates) is in place: read-only analysis, dry-run proposals by default, explicit approval to write, and no shell commands from prescription or program files. Real detector-based sensing and the verified patch loop are the next phases.
 
 Your code fixes itself on reflex.
 
@@ -227,7 +227,7 @@ The CLI is fully available. Use it for:
 
 ```bash
 reflex check [path]              # Quick health check
-reflex fix [path]                # Safe auto-fix
+reflex fix [path]                # Report issues (report-only)
 reflex ask "your question"       # Natural language Q&A
 ```
 
@@ -249,97 +249,22 @@ reflex ask "your question"       # Natural language Q&A
 ### The Reflex Loop
 
 ```
-INTROSPECT → PRESCRIBE → EVOLVE → VERIFY → (repeat)
+INTROSPECT -> PRESCRIBE -> EVOLVE (proposal) -> VERIFY -> (repeat)
 ```
 
-1. **Introspect** — Measures 10 health metrics, outputs composite score (0-100)
-2. **Prescribe** — Maps weakest metric to a playbook from 17 options, generates fix specification
-3. **Evolve** — Executes fixes via LLM, captures before/after scores
-4. **Verify** — Reverts regressions, logs improvements, loops
+1. **Introspect** - Read-only scorecard over 7 metrics. Metrics that would require executing target code (security audit, build) are reported unmeasured and excluded from the composite, never invented.
+2. **Prescribe** - Maps the weakest measured metric to one of 14 playbooks (A to N) and generates a prescription. Prescriptions carry no shell commands.
+3. **Evolve** - Dry-run by default: validates the prescription, reads the real target files, and writes a proposal artifact. Writing requires the explicit `--apply` flag; `autoApprove` inside a prescription grants nothing.
+4. **Verify** - Allowlisted metric checks only (`bun-test`, `typecheck`), backups preserved under `.reflex-backup/`, regression restores from backup.
 
-### 10 Health Metrics
+### Safety Rules (Phase 0)
 
-| Metric | What It Measures | Target |
-|--------|------------------|--------|
-| Type Integrity | TypeScript strictness, `any` elimination | ≥ 95% |
-| Test Breadth | Line/branch coverage | ≥ 85% |
-| Test Depth | Edge cases, error paths, integration | ≥ 75% |
-| Cyclomatic Load | Complexity per function | ≤ 12 |
-| Coupling Factor | Dependencies between modules | ≤ 40% cross-module |
-| Vulnerability Score | Known CVEs in dependencies | 0 critical/high |
-| Dependency Freshness | Outdated packages | ≥ 90% current |
-| Lint Hygiene | Violations, formatting | ≥ 98% clean |
-| Documentation Ratio | Commented public APIs | ≥ 80% |
-| Build Efficiency | Build time, bundle size | Stable or improving |
-
-### 17 Playbooks
-
-When a metric is weak, Reflex selects from 17 remediation playbooks:
-
-#### Type Integrity (3)
-| ID | Playbook | Auto-Approve |
-|----|----------|--------------|
-| A | Strict Mode Enablement | Yes |
-| B | Any Type Elimination | No |
-| C | Generic Constraint Addition | Yes |
-
-#### Test Breadth (3)
-| ID | Playbook | Auto-Approve |
-|----|----------|--------------|
-| D | Coverage Gap Filling | Yes |
-| E | Missing Branch Tests | Yes |
-| F | Critical Path Coverage | No |
-
-#### Test Depth (2)
-| ID | Playbook | Auto-Approve |
-|----|----------|--------------|
-| G | Edge Case Injection | Yes |
-| H | Error Path Verification | No |
-
-#### Cyclomatic Load (2)
-| ID | Playbook | Auto-Approve |
-|----|----------|--------------|
-| I | Function Decomposition | Yes |
-| J | Guard Clause Extraction | Yes |
-
-#### Coupling Factor (2)
-| ID | Playbook | Auto-Approve |
-|----|----------|--------------|
-| K | Interface Extraction | No |
-| L | Module Boundary Enforcement | No |
-
-#### Vulnerability Score (2)
-| ID | Playbook | Auto-Approve |
-|----|----------|--------------|
-| M | CVE Patch Application | Yes |
-| N | Vulnerable Dependency Swap | No |
-
-#### Dependency Freshness (1)
-| ID | Playbook | Auto-Approve |
-|----|----------|--------------|
-| O | Batch Update Execution | Yes |
-
-#### Lint Hygiene (1)
-| ID | Playbook | Auto-Approve |
-|----|----------|--------------|
-| P | Auto-Fix Application | Yes |
-
-#### Documentation Ratio (1)
-| ID | Playbook | Auto-Approve |
-|----|----------|--------------|
-| Q | API Doc Generation | Yes |
-
-**No = Requires human approval (governor blocks autonomous execution)**
-
-### Governor Safety Rules
-
-Reflex won't destroy your codebase:
-
-1. **Approval gate** — Critical playbooks require human approval
-2. **Blast radius limit** — Max 5 files modified per cycle
-3. **Regression detection** — Any metric dropping >2% triggers automatic revert
-4. **Git backup** — Pre-execution snapshot, easy rollback
-5. **Audit trail** — Every cycle logged with full metadata
+1. **Dry-run by default** - `fix` is report-only, `evolve` and `loop` propose, `--apply` writes
+2. **Blast radius limit** - Max 5 files per cycle by default
+3. **Path containment** - Writes only inside the project, only to prescribed files
+4. **No shell from data** - Commands run as argument arrays; metric commands come from a fixed allowlist, never from JSON or markdown
+5. **Read-only analysis** - Target build, audit, and test scripts are never executed during introspection; clones land in fresh temp directories
+6. **Secrets stay out** - Commands against a target project run with a scrubbed environment
 
 ---
 
@@ -399,7 +324,7 @@ reflex security [options]         # Vulnerability scan
 reflex risk --pr 42               # Calculate PR risk
 
 # === FIXES ===
-reflex fix [path]                 # Safe auto-fix
+reflex fix [path]                 # Report issues (report-only)
 reflex prescribe [options]        # Generate fix plan
 reflex evolve [options]           # Execute fixes
 reflex full-cycle [options]       # Complete self-healing loop
@@ -588,7 +513,7 @@ Recommendation: Run 'reflex prescribe' to generate improvement plan
   │ INTROSPECT  │────▶│  PRESCRIBE  │────▶│   EVOLVE    │
   │ (diagnose)  │     │   (plan)    │     │  (execute)  │
   │             │     │             │     │             │
-  │ 10 metrics  │     │ 17 playbooks│     │ LLM fixes   │
+  │ 7 metrics   │     │ 14 playbooks│     │ proposals   │
   │ Score 0-100 │     │ Governor    │     │ Pre/post    │
   └─────────────┘     └─────────────┘     └─────────────┘
          │                   │                   │

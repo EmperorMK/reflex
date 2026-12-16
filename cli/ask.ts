@@ -10,8 +10,8 @@
  */
 
 import { parseArgs } from "node:util";
-import { execSync } from "node:child_process";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { runBunScript } from "../skills/reflex-core/scripts/safety.ts";
 
 const { values, positionals } = parseArgs({
   options: {
@@ -22,7 +22,7 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
 });
 
-if (values.help || positionals.length < 2) {
+if (values.help || positionals.length < 1) {
   console.log(`
 Reflex Ask - Just say what you want
 
@@ -37,7 +37,7 @@ No commands, no flags — just talk to it.
 
 Examples:
   "check my code"          → Runs introspect, shows scorecard
-  "fix it"                 → Runs fix-it, applies auto-fixes
+  "fix it"                 -> Runs fix-it report (report-only, changes nothing)
   "what needs work"        → Shows weakest metrics
   "explain type integrity" → Plain English explanation
   "help me improve tests"  → Shows recommendations
@@ -45,7 +45,7 @@ Examples:
   process.exit(0);
 }
 
-const query = positionals.slice(1).join(" ").toLowerCase();
+const query = positionals.join(" ").toLowerCase();
 const projectPath = resolve(values.project as string);
 
 // Intent detection
@@ -55,6 +55,13 @@ interface IntentMatch {
   intent: Intent;
   confidence: number;
   action: () => void;
+  matches: (q: string) => boolean;
+}
+
+const REFLEX_ROOT = dirname(dirname(import.meta.path));
+function runSkill(skill: string, script: string, args: string[]): void {
+  const result = runBunScript(resolve(REFLEX_ROOT, "skills", skill, "scripts", script), args, { inherit: true });
+  if (result.status !== 0) process.exitCode = result.status;
 }
 
 const intents: IntentMatch[] = [
@@ -64,7 +71,7 @@ const intents: IntentMatch[] = [
     confidence: 0.9,
     action: () => {
       console.log("\n🔍 Checking your code quality...\n");
-      execSync(`bun ${__dirname}/../reflex-introspect/scripts/introspect.ts --project "${projectPath}"`, { stdio: "inherit" });
+      runSkill("reflex-introspect", "introspect.ts", ["--project", projectPath]);
     },
     matches: (q: string) => 
       q.includes("check") || q.includes("quality") || q.includes("score") || 
@@ -76,8 +83,8 @@ const intents: IntentMatch[] = [
     intent: "fix",
     confidence: 0.9,
     action: () => {
-      console.log("\n🔧 Finding and fixing issues...\n");
-      execSync(`bun ${__dirname}/../reflex-evolve/scripts/fix-it.ts --project "${projectPath}"`, { stdio: "inherit" });
+      console.log("\nFinding issues (report-only, nothing will be changed)...\n");
+      runSkill("reflex-evolve", "fix-it.ts", ["--project", projectPath]);
     },
     matches: (q: string) => 
       q.includes("fix") || q.includes("repair") || q.includes("solve") || 
@@ -140,13 +147,13 @@ const intents: IntentMatch[] = [
           "What it means: Security holes in packages you depend on.",
           "Why it matters: Hackers can exploit known vulnerabilities to attack your app.",
           "Common issues: Using old packages with known security issues.",
-          "How to improve: Run 'npm audit fix' or update packages regularly.",
+          "How to improve: Review and update packages deliberately, with tests.",
         ],
         "Lint Hygiene": [
           "What it means: Following code style rules — consistent formatting, no unused variables.",
           "Why it matters: Consistent code is easier to read and maintain.",
           "Common issues: Unused imports, inconsistent spacing, missing semicolons.",
-          "How to improve: Run 'eslint --fix' or configure auto-format on save.",
+          "How to improve: Configure a linter and review its fixes before applying them.",
         ],
       };
       
@@ -171,21 +178,26 @@ const intents: IntentMatch[] = [
       console.log("\n🎯 Finding improvement opportunities...\n");
       
       // Get scorecard
-      const scorecardJson = execSync(
-        `bun ${__dirname}/../reflex-introspect/scripts/introspect.ts --project "${projectPath}" --json`,
-        { encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"] }
+      const result = runBunScript(
+        resolve(REFLEX_ROOT, "skills/reflex-introspect/scripts/introspect.ts"),
+        ["--project", projectPath, "--json"],
       );
-      
-      const scorecard = JSON.parse(scorecardJson);
+      if (result.status !== 0) {
+        console.log(`Introspect failed: ${result.stderr.trim()}`);
+        return;
+      }
+      const scorecard = JSON.parse(result.stdout) as {
+        metrics: Array<{ name: string; value: number; score: number; measured: boolean }>;
+      };
       
       // Sort metrics by score (ascending)
-      const sortedMetrics = [...scorecard.metrics].sort((a, b) => a.normalizedScore - b.normalizedScore);
+      const sortedMetrics = scorecard.metrics.filter((m) => m.measured).sort((a, b) => a.score - b.score);
       
       console.log("  Your weakest areas (best opportunities for improvement):\n");
       
-      sortedMetrics.slice(0, 3).forEach((metric: any, i: number) => {
-        const icon = metric.normalizedScore < 50 ? "🔴" : metric.normalizedScore < 75 ? "🟡" : "🟢";
-        console.log(`  ${i + 1}. ${icon} ${metric.name}: ${metric.value} → score: ${metric.normalizedScore}%`);
+      sortedMetrics.slice(0, 3).forEach((metric, i) => {
+        const icon = metric.score < 50 ? "🔴" : metric.score < 75 ? "🟡" : "🟢";
+        console.log(`  ${i + 1}. ${icon} ${metric.name}: ${metric.value} -> score: ${metric.score}%`);
         
         // Add recommendation
         const recommendations: Record<string, string> = {
@@ -194,7 +206,7 @@ const intents: IntentMatch[] = [
           "Test Depth": "     → Test edge cases and error paths",
           "Cyclomatic Load": "     → Break down complex functions",
           "Coupling Factor": "     → Separate concerns, add interfaces",
-          "Vulnerability Score": "     → Run npm audit fix, update packages",
+          "securityVulns": "     -> Review dependency updates deliberately, with tests",
           "Dependency Freshness": "     → Update outdated packages",
           "Lint Hygiene": "     → Run linter with --fix flag",
           "Documentation Ratio": "     → Add JSDoc to public functions",

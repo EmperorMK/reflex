@@ -1,160 +1,155 @@
 #!/usr/bin/env bun
 /**
- * Reflex Context - Engineering context graph
+ * Reflex Context - local engineering context graph CLI.
+ *
+ * The canonical context/memory implementation lives in reflex-core;
+ * this file re-exports it and adds a CLI over the real local memory
+ * store (~/.reflex/memory.json). It prints only what is actually
+ * recorded, never sample data.
  */
 
 import { parseArgs } from "node:util";
+import { loadMemory, type MemoryStore } from "../../reflex-core/scripts/context.ts";
 
-const help = `
+export * from "../../reflex-core/scripts/context.ts";
+
+export const CONTEXT_HELP = `
 Reflex Context - Engineering context graph
 
-Connects code, tickets, PRs, decisions into one navigable graph.
+Reads the local Reflex memory store (incidents, decisions, cycles).
 
 Usage:
   reflex context [options]
 
 Options:
-  <query>              Natural language query
-  --trace <issue>      Trace root cause across systems
-  --who-owns <file>    Find owner of file/feature
-  --related <file>     Get related context for a file
-  --graph              Export context graph
+  <query>              Search recorded incidents and decisions
+  --trace <issue>      Search recorded incidents and decisions
+  --who-owns <file>    Show recorded incidents touching a file
+  --related <file>     Show recorded items related to a file
+  --graph              Export context graph from local memory
   --format <type>      Output format: text, mermaid, json (default: text)
-  --add <text>         Add context manually
   --help, -h           Show this help
-
-Examples:
-  reflex context "why does checkout fail?"
-  reflex context --trace "auth timeout"
-  reflex context --who-owns "payment-service"
-  reflex context --related src/checkout/service.ts
-  reflex context --graph --format mermaid > context.md
 `;
 
-async function main() {
-  const { values } = parseArgs({
+export interface ContextArgs {
+  query?: string;
+  trace?: string;
+  whoOwns?: string;
+  related?: string;
+  graph: boolean;
+  format: string;
+  help: boolean;
+}
+
+export function parseContextArgs(argv: string[]): ContextArgs {
+  const { values, positionals } = parseArgs({
+    args: argv,
     options: {
       trace: { type: "string" },
       "who-owns": { type: "string" },
       related: { type: "string" },
       graph: { type: "boolean", default: false },
       format: { type: "string", default: "text" },
-      add: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
     strict: false,
     allowPositionals: true,
   });
-
-  if (values.help) {
-    console.log(help);
-    process.exit(0);
-  }
-
-  const positionals = process.argv.slice(2).filter(a => !a.startsWith("-"));
-  const query = positionals[0];
-
-  if (values.graph) {
-    if (values.format === "mermaid") {
-      console.log(`graph TD
-    A[Ticket #1427] --> B[PR #401]
-    B --> C[checkout/service.ts]
-    C --> D[Deploy v2.4.1]
-    D --> E[Incident: Timeout]
-    E --> F[Root Cause]
-    F --> G[Fix: Backoff]
-    
-    B --> H[Decision: Optimistic Lock]
-    H --> I[Rationale: Prevent Overselling]
-    
-    J[Sarah M.] --> B
-    K[Omar L.] --> B`);
-    } else {
-      console.log(JSON.stringify({
-        nodes: [
-          { id: "ticket-1427", type: "ticket", label: "Ticket #1427" },
-          { id: "pr-401", type: "pr", label: "PR #401" },
-          { id: "checkout-service", type: "file", label: "checkout/service.ts" },
-        ],
-        edges: [
-          { from: "ticket-1427", to: "pr-401" },
-          { from: "pr-401", to: "checkout-service" },
-        ]
-      }, null, 2));
-    }
-    process.exit(0);
-  }
-
-  if (values["who-owns"]) {
-    const file = values["who-owns"] as string;
-    console.log(`═ OWNERSHIP: ${file} ═`);
-    console.log("");
-    console.log("Code Owner: @sarah-m (checkout)");
-    console.log("QA Owner: @omar-l");
-    console.log("Team: feature-team-alpha");
-    console.log("");
-    console.log("Related incidents: 2 in past 30 days");
-    console.log("═════════════════════════════");
-    process.exit(0);
-  }
-
-  if (values.related) {
-    const file = values.related as string;
-    console.log(`═ RELATED CONTEXT: ${file} ═`);
-    console.log("");
-    console.log("┌─ LINKED ITEMS ────────────────────────────┐");
-    console.log("│                                            │");
-    console.log("│  📋 Ticket #1427 (2 days ago)              │");
-    console.log("│  🔀 PR #401 (checkout refactor)            │");
-    console.log("│  📝 Decision: Use optimistic locking        │");
-    console.log("│  🚨 Incident: Timeout spike                 │");
-    console.log("│                                            │");
-    console.log("└────────────────────────────────────────────┘");
-    console.log("");
-    console.log("════════════════════════════════════════════");
-    process.exit(0);
-  }
-
-  if (query || values.trace) {
-    const searchQuery = query || (values.trace as string);
-    console.log(`═ CONTEXT GRAPH QUERY ═`);
-    console.log("");
-    console.log(`Query: "${searchQuery}"`);
-    console.log("");
-    console.log("┌─ RESULT TRACE ──────────────────────────────────────┐");
-    console.log("│                                                       │");
-    console.log("│  📋 Ticket #1427 (2 days ago)                         │");
-    console.log("│     \"Billing edits fail after checkout change\"        │");
-    console.log("│                                                       │");
-    console.log("│  └── 🔀 PR #401 (3 days ago)                           │");
-    console.log("│       \"Refactor checkout flow for concurrency\"        │");
-    console.log("│       Author: @sarah-m                                 │");
-    console.log("│                                                       │");
-    console.log("│      └── 📝 Decision (PR comment)                      │");
-    console.log("│           \"Using optimistic locking for inventory\"    │");
-    console.log("│                                                       │");
-    console.log("│         └── 🚨 Incident (Datadog)                      │");
-    console.log("│              \"Timeout spike in checkout-service\"       │");
-    console.log("│                                                       │");
-    console.log("│            └── 🔧 Root Cause                           │");
-    console.log("│                 \"Optimistic lock retries exceed        │");
-    console.log("│                  timeout under high load\"             │");
-    console.log("│                                                       │");
-    console.log("│              └── ✅ Fix (committed)                    │");
-    console.log("│                   \"Increased timeout, added backoff\"   │");
-    console.log("│                                                       │");
-    console.log("└───────────────────────────────────────────────────────┘");
-    console.log("");
-    console.log("RELATED CONTEXT:");
-    console.log("  • Slack thread: #eng-ops \"checkout latency concerns\"");
-    console.log("  • Doc: docs/architecture/checkout-flow.md");
-    console.log("  • Owner: @sarah-m (checkout), @omar-l (QA)");
-    console.log("");
-    console.log("═══════════════════════════════════════════════════════");
-    process.exit(0);
-  }
-
-  console.log(help);
+  return {
+    query: positionals[0],
+    trace: values.trace as string | undefined,
+    whoOwns: values["who-owns"] as string | undefined,
+    related: values.related as string | undefined,
+    graph: values.graph as boolean,
+    format: values.format as string,
+    help: values.help as boolean,
+  };
 }
 
-main();
+export function buildGraph(memory: MemoryStore): {
+  nodes: Array<{ id: string; type: string; label: string }>;
+  edges: Array<{ from: string; to: string }>;
+} {
+  const nodes: Array<{ id: string; type: string; label: string }> = [];
+  const edges: Array<{ from: string; to: string }> = [];
+  for (const incident of memory.incidents) {
+    nodes.push({ id: incident.id, type: "incident", label: incident.title });
+    for (const file of incident.files) {
+      const fileId = `file:${file}`;
+      if (!nodes.some((n) => n.id === fileId)) {
+        nodes.push({ id: fileId, type: "file", label: file });
+      }
+      edges.push({ from: incident.id, to: fileId });
+    }
+  }
+  for (const decision of memory.decisions) {
+    nodes.push({ id: decision.id, type: "decision", label: decision.decision });
+  }
+  return { nodes, edges };
+}
+
+export function searchMemory(memory: MemoryStore, query: string): string[] {
+  const q = query.toLowerCase();
+  const hits: string[] = [];
+  for (const incident of memory.incidents) {
+    const hay = `${incident.title} ${incident.rootCause} ${incident.fix} ${incident.files.join(" ")}`.toLowerCase();
+    if (hay.includes(q)) hits.push(`Incident: ${incident.title} (fix: ${incident.fix})`);
+  }
+  for (const decision of memory.decisions) {
+    const hay = `${decision.decision} ${decision.rationale} ${decision.context}`.toLowerCase();
+    if (hay.includes(q)) hits.push(`Decision: ${decision.decision}`);
+  }
+  return hits;
+}
+
+export function runMain(argv: string[] = process.argv.slice(2)): number {
+  const args = parseContextArgs(argv);
+  if (args.help) {
+    console.log(CONTEXT_HELP);
+    return 0;
+  }
+  const memory = loadMemory();
+
+  if (args.graph) {
+    const graph = buildGraph(memory);
+    if (args.format === "mermaid") {
+      console.log("graph TD");
+      for (const edge of graph.edges) {
+        console.log(`    ${edge.from.replace(/[^A-Za-z0-9]/g, "_")} --> ${edge.to.replace(/[^A-Za-z0-9]/g, "_")}`);
+      }
+      if (graph.edges.length === 0) console.log("    empty[No recorded context yet]");
+    } else {
+      console.log(JSON.stringify(graph, null, 2));
+    }
+    return 0;
+  }
+
+  const fileQuery = args.whoOwns ?? args.related;
+  if (fileQuery) {
+    const hits = memory.incidents.filter((i) => i.files.some((f) => f.includes(fileQuery)));
+    if (hits.length === 0) {
+      console.log(`No recorded incidents touch ${fileQuery}. Ownership is not tracked locally yet.`);
+    } else {
+      for (const hit of hits) console.log(`Incident: ${hit.title} (resolved by ${hit.resolvedBy})`);
+    }
+    return 0;
+  }
+
+  const query = args.query ?? args.trace;
+  if (query) {
+    const hits = searchMemory(memory, query);
+    if (hits.length === 0) {
+      console.log(`No recorded context matches "${query}".`);
+    } else {
+      for (const hit of hits) console.log(hit);
+    }
+    return 0;
+  }
+
+  console.log(CONTEXT_HELP);
+  return 0;
+}
+
+if (import.meta.main) {
+  process.exit(runMain());
+}

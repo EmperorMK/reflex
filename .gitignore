@@ -25,3 +25,8 @@ coverage/
 tmp/
 *.tmp
 *.log
+
+# Reflex runtime artifacts
+.reflex-backup/
+reflex-proposal.json
+.reflex-history.json

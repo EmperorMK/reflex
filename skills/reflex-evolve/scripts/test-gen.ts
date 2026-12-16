@@ -10,17 +10,18 @@
  */
 
 import { parseArgs } from "node:util";
-import { existsSync, readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, join, basename, dirname, relative } from "node:path";
-import { execSync } from "node:child_process";
 import { callLLM } from "../lib/llm-client.ts";
+import { cloneGitHubRepo, isGitHubRef, resolveInside, type ClonedRepo } from "../../reflex-core/scripts/safety.ts";
 
 const { values } = parseArgs({
   options: {
     project: { type: "string", short: "p", default: process.cwd() },
     output: { type: "string" },
     verbose: { type: "boolean", default: false },
-    dryRun: { type: "boolean", default: false },
+    "dry-run": { type: "boolean", default: false },
+    apply: { type: "boolean", default: false },
     help: { type: "boolean", short: "h", default: false },
   },
   strict: false,
@@ -36,7 +37,8 @@ Usage:
 Options:
   -p, --project <dir>   Target project
   --output <dir>        Test output directory (default: test/)
-  --dry-run             Show what would be generated without writing
+  --apply               Write generated tests. Default is dry-run:
+                        generated tests are never executed by Reflex.
   --verbose             Show detailed output
   -h, --help            Show this help
 `);
@@ -47,46 +49,23 @@ let projectArg = values.project as string;
 const verbose = values.verbose as boolean;
 
 
-// Handle GitHub URLs
-let tempDir: string | null = null;
-
-if (projectArg.includes('github.com') || projectArg.match(/^[\w-]+\/[\w-]+$/)) {
-  console.log("Cloning from GitHub...");
-  
-  let owner: string, repo: string;
-  
-  if (projectArg.startsWith('http')) {
-    const url = new URL(projectArg);
-    const parts = url.pathname.split('/').filter(Boolean);
-    owner = parts[0];
-    repo = parts[1]?.replace('.git', '') || '';
-  } else {
-    const parts = projectArg.split('/');
-    owner = parts[0];
-    repo = parts[1] || '';
-  }
-  
-  tempDir = `/tmp/reflex-test-gen-${Date.now()}`;
-  const cloneUrl = `https://github.com/${owner}/${repo}.git`;
-  
+let cloned: ClonedRepo | null = null;
+if (isGitHubRef(projectArg)) {
+  console.log("Cloning from GitHub (read-only)...");
   try {
-    execSync(`git clone --depth 1 ${cloneUrl} ${tempDir}`, { 
-      encoding: 'utf-8', 
-      timeout: 60000,
-      stdio: ['pipe', 'pipe', 'pipe']
-    });
-    projectArg = tempDir;
-    console.log(`Cloned to: ${tempDir}\n`);
-  } catch (e: any) {
-    console.error(`Failed to clone: ${e.message}`);
+    cloned = cloneGitHubRepo(projectArg);
+    projectArg = cloned.dir;
+    console.log(`Cloned to: ${projectArg}\n`);
+  } catch (error) {
+    console.error((error as Error).message);
     process.exit(1);
   }
 }
 
-const dryRun = values.dryRun as boolean;
+const dryRun = !(values.apply as boolean);
 const projectPath = resolve(projectArg);
 
-let testDir = values.output as string || join(projectPath, "test");
+const testDir = resolveInside(projectPath, (values.output as string) || "test");
 
 // Find all source files
 function findSourceFiles(dir: string): string[] {
@@ -158,7 +137,7 @@ CONTEXT FROM MEMORY:
 ${context}
 
 REQUIREMENTS:
-1. Use vitest (import { describe, it, expect, vi } from "vitest")
+1. Use bun:test (import { describe, it, expect } from "bun:test")
 2. Test all exported functions/classes
 3. Include edge cases and error handling
 4. Mock external dependencies
@@ -206,7 +185,6 @@ async function main() {
   // Create test directory
   if (!existsSync(testDir)) {
     if (!dryRun) {
-      const { mkdirSync } = require("node:fs");
       mkdirSync(testDir, { recursive: true });
     }
     console.log(`Created test directory: ${testDir}`);
@@ -251,22 +229,9 @@ async function main() {
       totalTests++;
       console.log(`       WROTE: ${testFile}`);
       
-      // Verify tests run
-      if (verbose) {
-        try {
-          execSync("bun test " + testFile, { 
-            cwd: projectPath, 
-            encoding: "utf-8",
-            timeout: 30000,
-            stdio: "pipe"
-          });
-          console.log(`       PASS: Tests run successfully`);
-        } catch (e: any) {
-          console.log(`       WARN: Tests may need adjustment`);
-        }
-      }
-    } catch (e: any) {
-      console.log(`       ERROR: ${e.message}`);
+      console.log("       Review before running: generated tests are not executed by Reflex.");
+    } catch (e) {
+      console.log(`       ERROR: ${(e as Error).message}`);
     }
   }
   
@@ -283,4 +248,4 @@ async function main() {
   }
 }
 
-main().catch(console.error);
+main().catch((e) => { console.error(e); process.exit(1); }).finally(() => cloned?.cleanup());
