@@ -44,7 +44,12 @@ const LEGACY_METRIC_CATEGORY: Record<string, Category> = {
 export function introspectProject(
   projectPath: string,
   targetMetric?: string,
-  memory: { noMemory?: boolean; noSuppress?: boolean; record?: boolean } = {},
+  memory: {
+    noMemory?: boolean;
+    noSuppress?: boolean;
+    record?: boolean;
+    crossProject?: boolean;
+  } = {},
 ): MemoryAwareResult {
   const category = targetMetric
     ? (LEGACY_METRIC_CATEGORY[targetMetric] ??
@@ -61,7 +66,11 @@ export function introspectProject(
     record: memory.record,
     // Category-filtered scans must not mark other categories resolved.
     recordResolved: category === undefined,
-    config: memory.noMemory ? { enabled: false } : undefined,
+    config: memory.noMemory
+      ? { enabled: false }
+      : memory.crossProject !== undefined
+        ? { crossProject: memory.crossProject }
+        : undefined,
   });
 }
 
@@ -82,6 +91,10 @@ Options:
   --gate                Exit 1 when critical/high findings exist
   --no-memory           Disable outcome memory (Phase 3 behavior)
   --no-suppress         Show suppressed findings in the gate and score
+  --cross-project       Opt into cross-project learning for this run
+                        (aggregate contribution, bounded transfer,
+                        suppression suggestions; off by default)
+  --no-cross-project    Force cross-project learning off for this run
   -h, --help            Show this help
 
 Exit codes: 0 ok, 1 gate failure (critical/high findings), 2 usage error.
@@ -103,6 +116,8 @@ function main(): void {
         gate: { type: "boolean", default: false },
         "no-memory": { type: "boolean", default: false },
         "no-suppress": { type: "boolean", default: false },
+        "cross-project": { type: "boolean", default: false },
+        "no-cross-project": { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
       allowPositionals: true,
@@ -154,6 +169,11 @@ function main(): void {
     const result = introspectProject(projectPath, categoryArg, {
       noMemory: values["no-memory"] as boolean,
       noSuppress: values["no-suppress"] as boolean,
+      crossProject: values["cross-project"]
+        ? true
+        : values["no-cross-project"]
+          ? false
+          : undefined,
       // A cloned repo is not the user's project; never record into it.
       record: cloned === null,
     });
@@ -191,6 +211,20 @@ function main(): void {
       if (result.memory.corruptLines > 0) {
         console.log(
           `  Memory: ${result.memory.corruptLines} corrupt store line(s) skipped.`,
+        );
+      }
+      for (const suggestion of result.memory.suggestions) {
+        console.log(
+          `  Suggestion (advisory, not applied): ${suggestion.rule} was declined or ` +
+            `explicitly suppressed in ${suggestion.projects} other project(s). ` +
+            `To suppress here: ${suggestion.command} ` +
+            `(dismiss: reflex memory suggestions dismiss ${suggestion.rule})`,
+        );
+      }
+      if (result.memory.crossProject.globalCorruptLines > 0) {
+        console.log(
+          `  Memory: ${result.memory.crossProject.globalCorruptLines} corrupt ` +
+            "global aggregate line(s) skipped.",
         );
       }
     }

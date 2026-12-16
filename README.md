@@ -6,7 +6,7 @@
 
 **Your code's reflex. Quality on automatic.**
 
-Reflex is a fully local coding agent swarm in progress: it catches code errors and vulnerabilities and patches them, on your machine, with local models by default. Phase 0 (foundations and safety gates), Phase 1 (real sensing), Phase 2 (the verified patch loop), Phase 3 (swarm orchestration), and Phase 4 (memory and learning) are in place: deterministic local detectors produce structured findings, specialist agents per finding category work them under one governor policy, every patch is produced and verified in an isolated git worktree before it is proposed, proposals are the default, writing requires explicit approval, and no shell commands come from prescription or program files. Per-project outcome memory suppresses known false positives, adjusts ranking within bounded limits, and briefs specialists from local history.
+Reflex is a fully local coding agent swarm in progress: it catches code errors and vulnerabilities and patches them, on your machine, with local models by default. Phase 0 (foundations and safety gates), Phase 1 (real sensing), Phase 2 (the verified patch loop), Phase 3 (swarm orchestration), Phase 4 (memory and learning), and Phase 5 (opt-in cross-project learning) are in place: deterministic local detectors produce structured findings, specialist agents per finding category work them under one governor policy, every patch is produced and verified in an isolated git worktree before it is proposed, proposals are the default, writing requires explicit approval, and no shell commands come from prescription or program files. Per-project outcome memory suppresses known false positives, adjusts ranking within bounded limits, and briefs specialists from local history; projects that opt in also share aggregate-only outcome records through a local global store, so a rule proven or declined in one repo informs ranking and suppression suggestions in another without any path, code, or reason crossing.
 
 Your code fixes itself on reflex.
 
@@ -420,15 +420,60 @@ reflex memory decline <finding-id>   # record a user decline
 reflex memory ingest                 # backfill from existing receipts
 reflex memory export --out memory.json
 reflex memory forget --yes           # delete the store
+reflex memory contribute             # backfill aggregates (opt-in, Phase 5)
+reflex memory suggestions            # advisory suggestions from other projects
+reflex memory global status          # global aggregate store
 ```
 
-**Config.** The `memory` section of `reflex.config.ts` sets `enabled`, `storePath`, `suppressionsPath` (default `suppressions.md` at the project root), `autoSuppressThreshold`, `rankingInfluence`, `retentionMaxRecords`, and `suppressionReviewDays`. Environment overrides follow the existing pattern: `REFLEX_MEMORY_ENABLED`, `REFLEX_MEMORY_PATH`, `REFLEX_MEMORY_SUPPRESSIONS_PATH`, `REFLEX_MEMORY_AUTO_SUPPRESS_THRESHOLD`, `REFLEX_MEMORY_RANKING_INFLUENCE`, `REFLEX_MEMORY_RETENTION_MAX_RECORDS`, `REFLEX_MEMORY_SUPPRESSION_REVIEW_DAYS`. No secrets in config. Memory disabled means behavior identical to Phase 3.
+**Config.** The `memory` section of `reflex.config.ts` sets `enabled`, `storePath`, `suppressionsPath` (default `suppressions.md` at the project root), `autoSuppressThreshold`, `rankingInfluence`, `retentionMaxRecords`, `suppressionReviewDays`, and the Phase 5 cross-project keys below. Environment overrides follow the existing pattern: `REFLEX_MEMORY_ENABLED`, `REFLEX_MEMORY_PATH`, `REFLEX_MEMORY_SUPPRESSIONS_PATH`, `REFLEX_MEMORY_AUTO_SUPPRESS_THRESHOLD`, `REFLEX_MEMORY_RANKING_INFLUENCE`, `REFLEX_MEMORY_RETENTION_MAX_RECORDS`, `REFLEX_MEMORY_SUPPRESSION_REVIEW_DAYS`. No secrets in config. Memory disabled means behavior identical to Phase 3.
 
 **Local PR bot.** The webhook handler in `github-app/` runs the Phase 1 sensing engine over the PR's changed lines when `REFLEX_GITHUB_TOKEN` is configured on your local server, and posts a findings-based comment: severity table, top findings with file:line, suppressed count, and the score with its formula. It updates its previous comment (found by an embedded marker) instead of posting a new one per push. Without a token it falls back to payload-only reviewability analysis, labelled as such. Set `REFLEX_MEMORY_PROJECT` to a local checkout to apply that project's suppressions read-only, suppressions.md included; the comment labels the suppressed count by source (`file`, `explicit`, `auto`) and notes any suppressions.md parse errors. Signature verification is fail-closed: unsigned or badly signed requests get 401, and there is no fallback secret. The webhook only comments; it never patches or applies.
 
 **Privacy.** Local only, redacted, deletable. The store never leaves your machine, holds no secret values, and `reflex memory forget --yes` (or deleting `.reflex/memory/`) removes it completely, generated digest included. `suppressions.md` is a human-owned project file and is never deleted by forget. Empty memory prints empty, honestly.
 
-What is still not true: there is no cross-project learning (each project's store is independent), no CVE database (dependency risk stays a local heuristic), and LLM specialists still need a reachable model, local Ollama by default. Changed-line PR sensing covers line detectors only; type errors and dependency risk need a checkout and are unmeasured in the PR comment.
+What is still not true: no CVE database (dependency risk stays a local heuristic), and LLM specialists still need a reachable model, local Ollama by default. Changed-line PR sensing covers line detectors only; type errors and dependency risk need a checkout and are unmeasured in the PR comment. Cross-project learning arrived in Phase 5, below, and is opt-in.
+
+### Cross-project learning (Phase 5)
+
+A rule proven in one repo should not start from zero in the next, and a false positive you declined in three repos should not nag you in the fourth. Phase 5 adds a local global aggregate store that opted-in projects contribute to and read from. It is **off by default per project**: set `memory.crossProject: true` in `reflex.config.ts`, `REFLEX_MEMORY_CROSS_PROJECT=1`, or pass `--cross-project` to `reflex check`, `reflex swarm`, `reflex prescribe`, or `reflex memory` (`--no-cross-project` forces it off for one run). When off, the global store is neither read nor written and behavior is exactly Phase 4. `reflex memory status` shows whether this project contributes and reads. `--no-memory` still reproduces Phase 3 exactly.
+
+**What crosses the boundary, and what never does.** The global store (default `~/.reflex/memory/`, config `memory.globalPath`, env `REFLEX_MEMORY_GLOBAL_PATH`) holds `aggregates.jsonl`, a generated `MEMORY.md` digest, and a `salt` file. Aggregate records are constructed field by field through a schema allowlist in code, never by copying local records. What crosses: rule id, category, severity band, outcome kind, rejection reason class, codemod vs LLM source, model tier, blast-radius buckets, a day-bucketed timestamp, and a salted project key. What never crosses: file paths, repo names, remote URLs, code, evidence, secret values, finding ids, suppression reasons, author names, model names. The allowlist is also enforced on load, so a hand-edited aggregates file cannot smuggle identifying fields back in. Leakage fixtures in the test suite plant a distinctive path, repo name, credential, secret, reasons, and author, then assert none of them appear in any global file, the digest, or the export.
+
+**Project identity without leakage.** A project's key is SHA-256 of a salt plus its identity: the normalized origin remote URL when the project is a git checkout with one (credentials stripped, scp-style and URL forms unified, host and path lowercased, trailing `.git` dropped), else the canonical project path. The salt is generated on first opt-in write, stored in the global store directory with mode 0600 where the platform supports it, and never exported, so keys are not reversible by dictionary attack on repo names. Two clones of the same repo share a key; different repos do not. Deleting the global store deletes the salt with it, and project keys from a previous store become unlinkable to new ones.
+
+**Contribution.** When a project has cross-project on, its new local outcomes append aggregate records as they happen, and explicit or suppressions.md rule suppressions contribute a suppression signal (rule only). Contribution is idempotent by deterministic aggregate id (hash of project key plus local outcome id), so re-ingestion never double-counts. `reflex memory contribute` backfills existing local history once, idempotently. A contribution failure warns and never fails check or swarm. Auto-suppressions do not contribute a suppression signal; only human decisions and outcomes do.
+
+**Bounded transfer.** Swarm and prescribe ranking add a cross-project adjustment through the same clamp as local learning, with local evidence always dominating:
+
+```
+raw = local-learning coefficients over decay-weighted counts
+      for the rule in other projects (own contributions excluded)
+decay: age <= globalDecayDays (default 180) weighs 1,
+       age <= 2 * globalDecayDays weighs 0.5, older weighs 0
+conflict shrink: if weighted resolved+reappeared (P) and weighted
+      vetoed/declined (N) are both >= 2, multiply by
+      1 - min(P, N) / max(P, N), so evenly split projects cancel
+      instead of picking a winner
+local dominance: multiply by 1 / (1 + localSignal), where
+      localSignal is this project's relevant outcome count for
+      the rule
+globalAdjustment = clamp(raw * shrink * dominance, -cap, +cap),
+      cap = min(globalInfluence, rankingInfluence / 2)
+total adjustment = clamp(local + globalAdjustment,
+      -rankingInfluence, +rankingInfluence)
+```
+
+Specialist prompts may include one bounded line of cross-project context per category (rule precision across N other projects), inside the existing context budget, with no project-identifying detail. The local MEMORY.md digest gains a cross-project section only when the project opted in.
+
+**Suppression suggestions, never silent.** When a rule was declined or explicitly suppressed in at least `memory.suggestionThreshold` other projects (default 3), has no local suppression, and is not a critical security rule, check and swarm output, the digest, and `reflex memory suggestions` show a suggestion with the project count and the exact local command, for example `reflex memory suppress reliability-empty-catch --reason "..."`. Suggestions never suppress, never affect the gate, score, or routing, and never appear for critical security rules. `reflex memory suggestions dismiss <rule>` records a local dismissal that silences the suggestion for `memory.suggestionDismissDays` (default 90).
+
+**Global surfaces.** `reflex memory global status` shows aggregate counts, contributing projects, and per-rule precision (verified-resolved over verified-resolved plus vetoed/declined). `reflex memory global export [--out <file>]` exports aggregates; the salt is never exported. `reflex memory global forget-project` removes only this project's contributions by key. `reflex memory global forget --yes` deletes the whole global store, salt included. The generated global `MEMORY.md` digest carries the per-rule precision table and decay notes under the same do-not-hand-edit discipline. A corrupt global line is skipped with a warning count, never a crash.
+
+**Config.** Phase 5 keys in the `memory` section: `crossProject` (default false), `globalPath` (default `~/.reflex/memory`), `globalInfluence` (default 1, effective cap also at most half of `rankingInfluence`), `globalDecayDays` (default 180), `suggestionThreshold` (default 3), `suggestionDismissDays` (default 90). Environment overrides: `REFLEX_MEMORY_CROSS_PROJECT`, `REFLEX_MEMORY_GLOBAL_PATH`, `REFLEX_MEMORY_GLOBAL_INFLUENCE`, `REFLEX_MEMORY_GLOBAL_DECAY_DAYS`, `REFLEX_MEMORY_SUGGESTION_THRESHOLD`, `REFLEX_MEMORY_SUGGESTION_DISMISS_DAYS`. No secrets in config; the salt is generated locally and lives only in the global store directory.
+
+**Privacy model.** Everything stays on your machine: there is no sync between machines, no server, and no network in cross-project learning. The global store is inspectable and deletable like the project store. Opting a project out stops future contribution and reading immediately; past aggregates remain until `global forget-project` or `global forget` removes them, and they contain nothing that identifies the project beyond its salted key.
+
+What is still not true: no sync between machines (the global store is one machine's file), no CVE database, and live Ollama specialist runs remain unverified on machines without Ollama running; codemod and fake-LLM paths are fully tested and LLM failure degrades to skipped-with-reason. The tests specialist still cannot create new test files.
 
 ### Audit status
 

@@ -57,6 +57,16 @@ export interface OutcomeRecord {
   reasonClass?: ReasonClass;
   /** Redacted evidence only, never a secret value. */
   evidence?: string;
+  /**
+   * Patch provenance for proposed/applied/rejected outcomes, when
+   * known. Feeds cross-project aggregates (codemod vs LLM success,
+   * model tier success, blast-radius buckets) without any code,
+   * path, or model name leaving the project.
+   */
+  patchSource?: "codemod" | "llm" | "other";
+  modelTier?: "small" | "large";
+  blastFiles?: number;
+  blastLines?: number;
 }
 
 export interface Suppression {
@@ -84,10 +94,36 @@ export interface Suppression {
   active: boolean;
 }
 
+/** A dismissed cross-project suppression suggestion (Phase 5). */
+export interface SuggestionDismissal {
+  rule: string;
+  dismissedAt: string;
+  /** ISO timestamp; the suggestion may reappear after this. */
+  expiresAt: string;
+}
+
 export type StoreLine =
   | { type: "outcome"; record: OutcomeRecord }
   | { type: "suppression"; suppression: Suppression }
-  | { type: "ingested"; receiptId: string; ts: string };
+  | { type: "ingested"; receiptId: string; ts: string }
+  | { type: "suggestion-dismissal"; dismissal: SuggestionDismissal };
+
+/**
+ * A cross-project suppression suggestion: other projects declined or
+ * explicitly suppressed this rule. A suggestion never suppresses,
+ * never affects the gate or score, and never appears for critical
+ * security rules.
+ */
+export interface SuppressionSuggestion {
+  rule: string;
+  category: Category;
+  /** Distinct other projects with a decline or explicit suppression. */
+  projects: number;
+  declinedProjects: number;
+  suppressedProjects: number;
+  /** Exact local command that would suppress the rule here. */
+  command: string;
+}
 
 export interface MemoryIndex {
   version: 1;
@@ -120,6 +156,7 @@ export function resolveMemoryConfig(
 ): MemoryConfig {
   const base = DEFAULT_CONFIG.memory;
   const enabledFromEnv = env.REFLEX_MEMORY_ENABLED;
+  const crossFromEnv = env.REFLEX_MEMORY_CROSS_PROJECT;
   return {
     enabled:
       overrides.enabled ??
@@ -156,6 +193,39 @@ export function resolveMemoryConfig(
       Math.floor(
         overrides.suppressionReviewDays ??
           envInt(env, "REFLEX_MEMORY_SUPPRESSION_REVIEW_DAYS", base.suppressionReviewDays),
+      ),
+    ),
+    crossProject:
+      overrides.crossProject ??
+      (crossFromEnv === undefined ? base.crossProject : crossFromEnv !== "0"),
+    globalPath: overrides.globalPath ?? env.REFLEX_MEMORY_GLOBAL_PATH ?? base.globalPath,
+    globalInfluence: Math.min(
+      2.5,
+      Math.max(
+        0,
+        overrides.globalInfluence ??
+          envInt(env, "REFLEX_MEMORY_GLOBAL_INFLUENCE", base.globalInfluence),
+      ),
+    ),
+    globalDecayDays: Math.max(
+      1,
+      Math.floor(
+        overrides.globalDecayDays ??
+          envInt(env, "REFLEX_MEMORY_GLOBAL_DECAY_DAYS", base.globalDecayDays),
+      ),
+    ),
+    suggestionThreshold: Math.max(
+      1,
+      Math.floor(
+        overrides.suggestionThreshold ??
+          envInt(env, "REFLEX_MEMORY_SUGGESTION_THRESHOLD", base.suggestionThreshold),
+      ),
+    ),
+    suggestionDismissDays: Math.max(
+      1,
+      Math.floor(
+        overrides.suggestionDismissDays ??
+          envInt(env, "REFLEX_MEMORY_SUGGESTION_DISMISS_DAYS", base.suggestionDismissDays),
       ),
     ),
   };

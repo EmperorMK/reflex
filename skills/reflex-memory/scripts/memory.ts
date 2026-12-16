@@ -29,6 +29,8 @@ import { parseArgs } from "node:util";
 import { senseProject } from "../../reflex-core/scripts/sensing.ts";
 import { MemoryStore } from "../../reflex-core/scripts/memory/store.ts";
 import { appendSuppressionToFile } from "../../reflex-core/scripts/memory/markdown.ts";
+import { GlobalMemoryStore } from "../../reflex-core/scripts/memory/global.ts";
+import { resolveMemoryConfig } from "../../reflex-core/scripts/memory/types.ts";
 import type { Category, Severity } from "../../reflex-core/scripts/findings.ts";
 
 export const MEMORY_USAGE = `Usage: reflex memory <command> [options]
@@ -45,6 +47,17 @@ Commands:
   export [--out <file>]  Export the store as JSON
   import <file>          Import a previous export (idempotent)
   forget --yes           Delete the store
+  contribute             Contribute local history aggregates to the
+                         global store (cross-project opt-in required)
+  suggestions            Advisory suppression suggestions from other
+                         projects (never applied automatically)
+  suggestions dismiss <rule>
+                         Dismiss a suggestion for the configured period
+  global status          Global aggregate store status
+  global export [--out <file>]
+                         Export global aggregates (salt never exported)
+  global forget --yes    Delete the global store, salt included
+  global forget-project  Remove only this project's contributions
 
 Options:
   --project <path>       Project path (default: current directory)
@@ -56,6 +69,9 @@ Options:
   --stdout               Print the digest instead of writing MEMORY.md
   --out <file>           Export destination (default: stdout)
   --yes                  Confirm forget
+  --cross-project        Opt into cross-project learning for this run
+  --no-cross-project     Force cross-project learning off for this run
+  --global-path <dir>    Global aggregate store directory
   --json                 Machine-readable output
   --help, -h             Show this help
 
@@ -73,6 +89,18 @@ function printStatus(store: MemoryStore, json: boolean): void {
   console.log(`  Digest: ${status.digestPath} (generated, do not hand-edit)`);
   console.log(`  Suppressions file: ${status.suppressionsPath}`);
   console.log(`  Enabled: ${status.enabled}`);
+  const cross = status.crossProject;
+  console.log(
+    `  Cross-project learning: ${cross.enabled ? "on (opted in)" : "off (default)"}` +
+      (cross.enabled
+        ? `, contributes: ${cross.contributes}, reads: ${cross.reads}, ` +
+          `global store: ${cross.globalPath} (${cross.globalRecords} aggregate(s) ` +
+          `from ${cross.globalProjects} project(s))`
+        : "; global store is neither read nor written"),
+  );
+  if (cross.contributionWarning) {
+    console.log(`  Warning: ${cross.contributionWarning}`);
+  }
   for (const error of status.suppressionFileErrors) {
     console.log(
       `  Warning: suppressions.md line ${error.line} (${error.entry}): ${error.message}`,
@@ -173,6 +201,9 @@ async function main(): Promise<void> {
       "to-file": { type: "boolean", default: false },
       author: { type: "string" },
       stdout: { type: "boolean", default: false },
+      "cross-project": { type: "boolean", default: false },
+      "no-cross-project": { type: "boolean", default: false },
+      "global-path": { type: "string" },
       json: { type: "boolean", default: false },
       status: { type: "boolean", default: false },
       insights: { type: "boolean", default: false },
@@ -187,8 +218,19 @@ async function main(): Promise<void> {
   // Read-only surfaces do not resurrect a forgotten store from old
   // receipts; check, swarm, and explicit ingest do the backfill.
   const storeExists = existsSync(join(project, ".reflex/memory/outcomes.jsonl"));
+  const crossOverride = values["cross-project"]
+    ? true
+    : values["no-cross-project"]
+      ? false
+      : undefined;
   const store = MemoryStore.open(project, {
     ingest: command !== "forget" && command !== "ingest" && storeExists,
+    config: {
+      ...(crossOverride !== undefined ? { crossProject: crossOverride } : {}),
+      ...(values["global-path"]
+        ? { globalPath: values["global-path"] as string }
+        : {}),
+    },
   });
 
   switch (command) {
@@ -245,6 +287,7 @@ async function main(): Promise<void> {
             author: values.author as string | undefined,
           });
           store.loadSuppressionsFile();
+          store.contributeFileSuppressions();
           store.refreshDigest();
           console.log(
             `${created ? "Created" : "Appended to"} ${store.suppressionsPath}: ` +
@@ -381,6 +424,152 @@ async function main(): Promise<void> {
         `Deleted memory store at ${store.dir} (including the generated MEMORY.md digest). ` +
           `${store.suppressionsPath} is a human-owned project file and was kept.`,
       );
+      return;
+    }
+    case "contribute": {
+      if (!store.crossProjectEnabled) {
+        console.error(
+          "Cross-project learning is off for this project (the default). " +
+            "Opt in with memory.crossProject in reflex.config.ts, " +
+            "REFLEX_MEMORY_CROSS_PROJECT=1, or --cross-project.",
+        );
+        process.exit(2);
+      }
+      store.ingestReceipts();
+      const result = store.contributeAll();
+      if (json) console.log(JSON.stringify(result, null, 2));
+      else {
+        console.log(
+          `Contributed ${result.contributed} new aggregate record(s) to ` +
+            `${store.crossProjectStatus().globalPath} ` +
+            `(${result.alreadyPresent} already present). Aggregates only: ` +
+            "rule, category, severity, outcome kind, day, salted project key.",
+        );
+      }
+      return;
+    }
+    case "suggestions": {
+      if (positionals[0] === "dismiss") {
+        const rule = positionals[1];
+        if (!rule) {
+          console.error("Usage: reflex memory suggestions dismiss <rule>");
+          process.exit(2);
+        }
+        const dismissal = store.dismissSuggestion(rule);
+        console.log(
+          `Dismissed suggestion for ${rule} until ${dismissal.expiresAt}.`,
+        );
+        return;
+      }
+      if (!store.crossProjectEnabled) {
+        console.log(
+          "Cross-project learning is off for this project (the default), " +
+            "so there are no suggestions. Opt in with --cross-project.",
+        );
+        return;
+      }
+      const sensed = senseProject(project);
+      const suggestions = store.suggestions(sensed.findings);
+      if (json) {
+        console.log(JSON.stringify(suggestions, null, 2));
+      } else if (suggestions.length === 0) {
+        console.log("No suppression suggestions from other projects.");
+      } else {
+        for (const suggestion of suggestions) {
+          console.log(
+            `Suggestion (advisory, not applied): ${suggestion.rule} was declined or ` +
+              `explicitly suppressed in ${suggestion.projects} other project(s) ` +
+              `(declined in ${suggestion.declinedProjects}, suppressed in ` +
+              `${suggestion.suppressedProjects}). To suppress here: ` +
+              `${suggestion.command} (dismiss: reflex memory suggestions ` +
+              `dismiss ${suggestion.rule})`,
+          );
+        }
+      }
+      return;
+    }
+    case "global": {
+      const sub = positionals[0];
+      const config = resolveMemoryConfig({
+        ...(values["global-path"]
+          ? { globalPath: values["global-path"] as string }
+          : {}),
+      });
+      const global = GlobalMemoryStore.open(config.globalPath);
+      if (sub === "status" || sub === undefined) {
+        const status = global.status();
+        if (json) {
+          console.log(JSON.stringify(status, null, 2));
+          return;
+        }
+        console.log("REFLEX GLOBAL MEMORY (cross-project aggregates)");
+        console.log(`  Store: ${status.dir}`);
+        console.log(`  Digest: ${status.digestPath} (generated, do not hand-edit)`);
+        console.log(
+          `  This project: cross-project ${store.crossProjectEnabled ? "on, contributes and reads" : "off, neither contributes nor reads"}`,
+        );
+        if (!status.exists || status.records === 0) {
+          console.log("  Global memory is empty: no aggregates contributed yet.");
+          return;
+        }
+        console.log(
+          `  Aggregate records: ${status.records} from ${status.projects} project(s)`,
+        );
+        for (const [kind, count] of Object.entries(status.byKind).sort()) {
+          console.log(`    ${kind}: ${count}`);
+        }
+        if (status.corruptLines > 0) {
+          console.log(`  Corrupt lines skipped: ${status.corruptLines}`);
+        }
+        for (const stats of status.rules) {
+          console.log(
+            `    ${stats.rule}: ${stats.projects} project(s), ` +
+              `${stats.verifiedResolved} verified-resolved, ` +
+              `${stats.vetoOrDeclined} vetoed/declined, precision ` +
+              `${stats.precision === null ? "n/a" : stats.precision.toFixed(2)}`,
+          );
+        }
+        return;
+      }
+      if (sub === "export") {
+        const data = JSON.stringify(global.exportData(), null, 2);
+        const out = values.out as string | undefined;
+        if (out) {
+          writeFileSync(resolve(out), `${data}\n`);
+          console.log(`Exported global aggregates to ${resolve(out)}.`);
+        } else {
+          console.log(data);
+        }
+        return;
+      }
+      if (sub === "forget") {
+        if (!values.yes) {
+          console.error(
+            `Refusing to delete ${global.dir} without --yes. ` +
+              "Run: reflex memory global forget --yes",
+          );
+          process.exit(2);
+        }
+        global.forget();
+        console.log(`Deleted global memory store at ${global.dir}, salt included.`);
+        return;
+      }
+      if (sub === "forget-project") {
+        const key = global.projectKey(project);
+        if (key === null) {
+          console.log("This project has no contributions in the global store.");
+          return;
+        }
+        const removed = global.forgetProject(key);
+        console.log(
+          `Removed ${removed} aggregate record(s) contributed by this project.`,
+        );
+        return;
+      }
+      console.error(
+        "Usage: reflex memory global status|export|forget|forget-project",
+      );
+      process.exit(2);
       return;
     }
     default: {

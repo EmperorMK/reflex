@@ -129,6 +129,15 @@ export interface SwarmReceipt {
     suppressedFindings: Array<{
       id: string; rule: string; file: string; reason: string; source: string;
     }>;
+    /** Cross-project learning (Phase 5, opt-in). Suggestions are advisory. */
+    crossProject: {
+      enabled: boolean;
+      globalCorruptLines: number;
+      contributionWarning?: string;
+      suggestions: Array<{
+        rule: string; projects: number; command: string;
+      }>;
+    };
   };
   agents: AgentReceipt[];
   proposalConflicts: ProposalConflict[];
@@ -536,6 +545,20 @@ export async function runSwarm(options: SwarmOptions): Promise<SwarmReceipt> {
         reason: entry.suppression.reason,
         source: entry.suppression.source,
       })),
+      crossProject: {
+        enabled: memory.crossProjectEnabled,
+        globalCorruptLines: memory.crossProjectStatus().globalCorruptLines,
+        ...(memory.contributionWarning
+          ? { contributionWarning: memory.contributionWarning }
+          : {}),
+        suggestions: memory.enabled
+          ? memory.suggestions(findings).map((suggestion) => ({
+              rule: suggestion.rule,
+              projects: suggestion.projects,
+              command: suggestion.command,
+            }))
+          : [],
+      },
     },
     agents,
     proposalConflicts,
@@ -603,6 +626,12 @@ export function formatSwarmSummary(receipt: SwarmReceipt): string {
             (receipt.memory.suppressionFileErrors > 0
               ? `, ${receipt.memory.suppressionFileErrors} suppressions.md parse error(s), entries not applied`
               : ""),
+          ...receipt.memory.crossProject.suggestions.map(
+            (suggestion) =>
+              `- Suggestion (advisory, not applied): ${suggestion.rule} was declined or ` +
+              `explicitly suppressed in ${suggestion.projects} other project(s). ` +
+              `To suppress here: ${suggestion.command}`,
+          ),
         ]
       : []),
     `- Created: ${receipt.createdAt}`,

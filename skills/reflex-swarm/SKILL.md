@@ -1,6 +1,6 @@
 ---
 name: reflex-swarm
-description: Phase 3 swarm orchestration with Phase 4 outcome memory. Specialist agents per finding category (security, correctness, dependencies, reliability, tests, maintainability) under one governor policy, executing only through the Phase 2 verified patch loop, with deterministic reviewer checks and a swarm receipt in .reflex/. Propose-only by default. Local Ollama by default.
+description: Phase 3 swarm orchestration with Phase 4 outcome memory and Phase 5 opt-in cross-project learning. Specialist agents per finding category (security, correctness, dependencies, reliability, tests, maintainability) under one governor policy, executing only through the Phase 2 verified patch loop, with deterministic reviewer checks and a swarm receipt in .reflex/. Propose-only by default. Local Ollama by default.
 ---
 
 # Reflex Swarm
@@ -24,6 +24,9 @@ reflex swarm ./my-app --codemods-only
 
 # Phase 3 behavior, no outcome memory
 reflex swarm ./my-app --no-memory
+
+# Opt into cross-project learning for this run (off by default)
+reflex swarm ./my-app --cross-project
 
 # Apply verified proposals (critical/high also need the second flag)
 reflex swarm ./my-app --apply
@@ -65,6 +68,15 @@ reflex swarm ./my-app --apply --allow-critical-apply
    context budget. Outcomes are recorded serially after the run.
    `--no-memory` reproduces Phase 3 routing exactly;
    `--no-suppress` routes suppressed findings too.
+   Cross-project learning (Phase 5) is opt-in per project
+   (`--cross-project`, `memory.crossProject`): opted-in projects
+   contribute aggregate-only records to a local global store and
+   ranking adds a bounded transfer adjustment (capped at half the
+   local cap, decayed, conflict-shrunk, local evidence dominant).
+   Advisory suppression suggestions from other projects appear in
+   the receipt and summary; they never suppress or change routing,
+   and never appear for critical security rules. When off, the
+   global store is neither read nor written.
 7. **Receipt**: one `.reflex/swarm-<id>.json` plus markdown summary:
    routing plan, governor log, per-agent outcomes with model or
    codemod source, totals, secret-redacted. Per-agent patch
@@ -75,7 +87,7 @@ nothing to do, or policy skips only), 1 an agent was rejected,
 vetoed, in conflict, or skipped because its LLM was unavailable or
 failed, 2 usage error.
 
-Not true: no cross-project learning and no CVE database. LLM
+Not true: no sync between machines and no CVE database. LLM
 specialists need a reachable model (local Ollama by default); the
 codemod path works with no model at all. The webhook never runs
 the swarm; it only comments.

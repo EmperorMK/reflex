@@ -88,6 +88,41 @@ export interface ReflexConfig {
     retentionMaxRecords: number;
     /** Days before an auto-suppression expires and is reviewed again. */
     suppressionReviewDays: number;
+    /**
+     * Cross-project learning (Phase 5), opt-in per project and off
+     * by default. When on, this project contributes aggregate-only
+     * records to the global store and reads bounded ranking transfer
+     * and suppression suggestions from other projects. When off, the
+     * global store is neither read nor written and behavior is
+     * exactly Phase 4.
+     */
+    crossProject: boolean;
+    /**
+     * Global aggregate store directory. A leading ~ expands to the
+     * home directory. Holds aggregates.jsonl, a generated MEMORY.md
+     * digest, and the salt file that keys project identities.
+     */
+    globalPath: string;
+    /**
+     * Maximum absolute ranking adjustment from other projects. The
+     * effective cap is also at most half of rankingInfluence, so
+     * local history always outweighs transferred history.
+     */
+    globalInfluence: number;
+    /**
+     * Decay window for transferred history: records up to this old
+     * weigh fully, up to twice this weigh half, older weigh zero.
+     */
+    globalDecayDays: number;
+    /**
+     * Other projects that must have declined or explicitly
+     * suppressed a rule before a suppression suggestion is shown.
+     * Suggestions never suppress and never appear for critical
+     * security rules.
+     */
+    suggestionThreshold: number;
+    /** Days a dismissed suppression suggestion stays dismissed. */
+    suggestionDismissDays: number;
   };
 }
 
@@ -125,6 +160,12 @@ export const DEFAULT_CONFIG: ReflexConfig = {
     rankingInfluence: 2,
     retentionMaxRecords: 5000,
     suppressionReviewDays: 90,
+    crossProject: false,
+    globalPath: "~/.reflex/memory",
+    globalInfluence: 1,
+    globalDecayDays: 180,
+    suggestionThreshold: 3,
+    suggestionDismissDays: 90,
   },
 };
 
@@ -175,6 +216,12 @@ export function applyConfigDefaults(config: ReflexConfig): void {
   process.env.REFLEX_MEMORY_RANKING_INFLUENCE ??= String(config.memory.rankingInfluence);
   process.env.REFLEX_MEMORY_RETENTION_MAX_RECORDS ??= String(config.memory.retentionMaxRecords);
   process.env.REFLEX_MEMORY_SUPPRESSION_REVIEW_DAYS ??= String(config.memory.suppressionReviewDays);
+  process.env.REFLEX_MEMORY_CROSS_PROJECT ??= config.memory.crossProject ? "1" : "0";
+  process.env.REFLEX_MEMORY_GLOBAL_PATH ??= config.memory.globalPath;
+  process.env.REFLEX_MEMORY_GLOBAL_INFLUENCE ??= String(config.memory.globalInfluence);
+  process.env.REFLEX_MEMORY_GLOBAL_DECAY_DAYS ??= String(config.memory.globalDecayDays);
+  process.env.REFLEX_MEMORY_SUGGESTION_THRESHOLD ??= String(config.memory.suggestionThreshold);
+  process.env.REFLEX_MEMORY_SUGGESTION_DISMISS_DAYS ??= String(config.memory.suggestionDismissDays);
   process.env.HOST ??= config.webhook.host;
   process.env.PORT ??= String(config.webhook.port);
 }

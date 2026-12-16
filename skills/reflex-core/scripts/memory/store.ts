@@ -39,6 +39,17 @@ import {
 import type { PatchReceipt } from "../patch/types.ts";
 import { historyDigest, rankingAdjustment, vetoDeclineCount } from "./learning.ts";
 import {
+  aggregateFromOutcome,
+  aggregateFromSuppression,
+  expandGlobalPath,
+  globalHistoryLine,
+  globalRankingAdjustment,
+  globalRuleStats,
+  GlobalMemoryStore,
+  suppressionSuggestions,
+  type GlobalRecord,
+} from "./global.ts";
+import {
   parseSuppressionsMarkdown,
   renderMemoryDigest,
   type SuppressionFileError,
@@ -53,7 +64,9 @@ import {
   type OutcomeSource,
   type ReasonClass,
   type StoreLine,
+  type SuggestionDismissal,
   type Suppression,
+  type SuppressionSuggestion,
 } from "./types.ts";
 
 export interface SuppressedFinding {
@@ -86,6 +99,7 @@ interface SwarmReceiptLike {
   id: string;
   agents?: Array<{
     role: string;
+    tier?: string;
     outcome: string;
     skipKind?: string;
     reasons?: string[];
@@ -135,8 +149,14 @@ export class MemoryStore {
   /** Valid suppressions.md entries, re-read on open and reload. */
   fileSuppressions: Suppression[] = [];
   suppressionFileErrors: SuppressionFileError[] = [];
+  /** Dismissed cross-project suppression suggestions (Phase 5). */
+  dismissals: SuggestionDismissal[] = [];
   /** Last digest write failure, if any. Never fails a run. */
   digestWarning: string | null = null;
+  /** Last cross-project contribution failure, if any. Warns only. */
+  contributionWarning: string | null = null;
+  private global: GlobalMemoryStore | null = null;
+  private cachedProjectKey: string | null | undefined;
   ingested = new Set<string>();
   corruptLines = 0;
   private readonly readOnly: boolean;
@@ -171,6 +191,11 @@ export class MemoryStore {
     if (this.config.enabled && !this.readOnly && options.ingest !== false) {
       this.ingestReceipts();
     }
+    // Opt-in projects contribute their suppressions.md decisions as
+    // aggregates (rule only, never reason/author/file). Idempotent.
+    if (this.crossProjectEnabled && !this.readOnly) {
+      this.contributeSuppressions(this.fileSuppressions);
+    }
     // Keep the generated digest current when a store or a
     // suppressions.md already exists. An empty project stays empty:
     // opening memory never creates files from nothing.
@@ -191,6 +216,135 @@ export class MemoryStore {
     return this.config.enabled;
   }
 
+  /** Cross-project learning is opt-in; off means Phase 4 exactly. */
+  get crossProjectEnabled(): boolean {
+    return this.config.enabled && this.config.crossProject;
+  }
+
+  /**
+   * The global aggregate store, opened lazily and only when this
+   * project opted in. When cross-project is off this returns null
+   * and the global store is neither read nor written.
+   */
+  globalStore(): GlobalMemoryStore | null {
+    if (!this.crossProjectEnabled) return null;
+    if (this.global === null) {
+      this.global = GlobalMemoryStore.open(this.config.globalPath);
+    }
+    return this.global;
+  }
+
+  /** This project's salted key, or null before any contribution. */
+  projectKey(): string | null {
+    if (this.cachedProjectKey === undefined) {
+      this.cachedProjectKey =
+        this.globalStore()?.projectKey(this.project) ?? null;
+    }
+    return this.cachedProjectKey;
+  }
+
+  private contribute(records: GlobalRecord[]): number {
+    const global = this.globalStore();
+    if (!global || this.readOnly || records.length === 0) return 0;
+    try {
+      const added = global.append(records);
+      this.contributionWarning = null;
+      return added;
+    } catch (error) {
+      this.contributionWarning =
+        `cross-project contribution failed: ` +
+        (error instanceof Error ? error.message : String(error));
+      console.error(`Warning: ${this.contributionWarning}`);
+      return 0;
+    }
+  }
+
+  private contributeOutcome(record: OutcomeRecord): void {
+    const global = this.globalStore();
+    if (!global || this.readOnly) return;
+    try {
+      const key = global.projectKeyForWrite(this.project);
+    this.cachedProjectKey = key;
+      this.contribute([aggregateFromOutcome(record, key)]);
+    } catch (error) {
+      this.contributionWarning =
+        `cross-project contribution failed: ` +
+        (error instanceof Error ? error.message : String(error));
+      console.error(`Warning: ${this.contributionWarning}`);
+    }
+  }
+
+  private contributeSuppressions(suppressions: Suppression[]): number {
+    const global = this.globalStore();
+    if (!global || this.readOnly || suppressions.length === 0) return 0;
+    try {
+      const key = global.projectKeyForWrite(this.project);
+    this.cachedProjectKey = key;
+      const records = suppressions
+        .map((suppression) => aggregateFromSuppression(suppression, key))
+        .filter((record): record is GlobalRecord => record !== null);
+      return this.contribute(records);
+    } catch (error) {
+      this.contributionWarning =
+        `cross-project contribution failed: ` +
+        (error instanceof Error ? error.message : String(error));
+      console.error(`Warning: ${this.contributionWarning}`);
+      return 0;
+    }
+  }
+
+  /** Contribute suppressions.md decisions as aggregates (opt-in). */
+  contributeFileSuppressions(): number {
+    if (!this.crossProjectEnabled || this.readOnly) return 0;
+    return this.contributeSuppressions(this.fileSuppressions);
+  }
+
+  /**
+   * Backfill: contribute all existing local history once.
+   * Idempotent by deterministic aggregate id, so re-running adds
+   * nothing. Requires the project to have opted in.
+   */
+  contributeAll(): { contributed: number; alreadyPresent: number } {
+    const global = this.globalStore();
+    if (!global) return { contributed: 0, alreadyPresent: 0 };
+    const key = global.projectKeyForWrite(this.project);
+    this.cachedProjectKey = key;
+    const records: GlobalRecord[] = [
+      ...this.outcomes.map((outcome) => aggregateFromOutcome(outcome, key)),
+      ...[...this.suppressions, ...this.fileSuppressions]
+        .map((suppression) => aggregateFromSuppression(suppression, key))
+        .filter((record): record is GlobalRecord => record !== null),
+    ];
+    const contributed = this.contribute(records);
+    return { contributed, alreadyPresent: records.length - contributed };
+  }
+
+  crossProjectStatus(): {
+    enabled: boolean;
+    globalPath: string;
+    contributes: boolean;
+    reads: boolean;
+    projectKey: string | null;
+    globalRecords: number;
+    globalProjects: number;
+    globalCorruptLines: number;
+    contributionWarning: string | null;
+  } {
+    const global = this.globalStore();
+    const status = global?.status();
+    return {
+      enabled: this.crossProjectEnabled,
+      globalPath: expandGlobalPath(this.config.globalPath),
+      contributes: this.crossProjectEnabled && !this.readOnly,
+      reads: this.crossProjectEnabled,
+      projectKey: this.projectKey(),
+      globalRecords: status?.records ?? 0,
+      globalProjects: status?.projects ?? 0,
+      globalCorruptLines: status?.corruptLines ?? 0,
+      contributionWarning: this.contributionWarning,
+    };
+  }
+
   now(): Date {
     return this.nowFn();
   }
@@ -198,6 +352,7 @@ export class MemoryStore {
   private load(): void {
     this.outcomes = [];
     this.suppressions = [];
+    this.dismissals = [];
     this.ingested = new Set();
     this.corruptLines = 0;
     if (!existsSync(this.outcomesPath)) return;
@@ -218,6 +373,8 @@ export class MemoryStore {
           suppressionById.set(parsed.suppression.id, normalizeSuppression(parsed.suppression));
         } else if (parsed.type === "ingested" && parsed.receiptId) {
           this.ingested.add(parsed.receiptId);
+        } else if (parsed.type === "suggestion-dismissal" && parsed.dismissal?.rule) {
+          this.dismissals.push(parsed.dismissal);
         } else {
           this.corruptLines += 1;
         }
@@ -264,6 +421,7 @@ export class MemoryStore {
 
   /** Render the MEMORY.md digest for the current store state. */
   renderDigest(): string {
+    const global = this.globalStore();
     return renderMemoryDigest({
       outcomes: this.outcomes,
       suppressions: this.activeSuppressions(),
@@ -273,6 +431,38 @@ export class MemoryStore {
       config: this.config,
       generatedAt: this.now().toISOString(),
       suppressionsFileErrors: this.suppressionFileErrors,
+      // Cross-project section only when this project opted in.
+      crossProject: global
+        ? {
+            globalPath: global.dir,
+            projectKey: this.projectKey(),
+            globalRecords: global.records.length,
+            globalProjects: new Set(global.records.map((r) => r.projectKey)).size,
+            globalCorruptLines: global.corruptLines,
+            contributionWarning: this.contributionWarning,
+            rules: globalRuleStats(
+              global.records.filter((r) => r.projectKey !== this.projectKey()),
+            ),
+            suggestions: this.suggestions(
+              // Digest has no live findings; suggest from rules this
+              // project has seen and not suppressed.
+              [...new Map(this.outcomes.map((r) => [r.rule, r])).values()].map(
+                (record): Finding => ({
+                  id: record.findingId,
+                  rule: record.rule,
+                  category: record.category,
+                  severity: record.severity,
+                  file: record.file,
+                  line: record.line,
+                  message: "",
+                  evidence: "",
+                  confidence: "high",
+                  source: "memory",
+                }),
+              ),
+            ),
+          }
+        : undefined,
     });
   }
 
@@ -361,6 +551,8 @@ export class MemoryStore {
     this.appendLine({ type: "outcome", record: clean });
     this.maybeCompact();
     this.writeIndex();
+    // Opt-in only; failure warns and never fails the run.
+    if (this.crossProjectEnabled) this.contributeOutcome(clean);
     this.refreshDigest();
     return true;
   }
@@ -387,6 +579,10 @@ export class MemoryStore {
       reason: extra.reason,
       reasonClass: extra.reasonClass,
       evidence: finding.evidence,
+      patchSource: extra.patchSource,
+      modelTier: extra.modelTier,
+      blastFiles: extra.blastFiles,
+      blastLines: extra.blastLines,
     };
   }
 
@@ -456,11 +652,31 @@ export class MemoryStore {
   }
 
   /** Record outcomes from one patch receipt. Idempotent by receipt id. */
-  recordPatchReceipt(receipt: PatchReceipt, source: OutcomeSource = "patch"): number {
+  recordPatchReceipt(
+    receipt: PatchReceipt,
+    source: OutcomeSource = "patch",
+    extra: { modelTier?: "small" | "large" } = {},
+  ): number {
     if (!this.config.enabled || this.readOnly) return 0;
     if (this.ingested.has(receipt.id)) return 0;
     let added = 0;
     const verified = receipt.attempts.find((a) => a.outcome === "verified");
+    const provenance = {
+      // Attempt source is "codemod:<rules>" or a provider label
+      // that may carry a model name; only the class is recorded.
+      patchSource: (verified
+        ? verified.source.startsWith("codemod")
+          ? "codemod"
+          : verified.source === "unknown"
+            ? "other"
+            : "llm"
+        : undefined) as OutcomeRecord["patchSource"],
+      modelTier: extra.modelTier,
+      blastFiles: receipt.filesTouched.length,
+      blastLines: receipt.attempts.reduce(
+        (max, attempt) => Math.max(max, attempt.changedLines), 0,
+      ),
+    };
     const resolvedKeys = new Set(verified?.resolvedKeys ?? []);
     const groups = new Set(receipt.findingsTargeted.map((f) => `${f.rule}|${f.file}`));
     const allResolved =
@@ -469,6 +685,7 @@ export class MemoryStore {
       const base = {
         receiptId: receipt.id,
         ts: receipt.finishedAt || receipt.createdAt,
+        ...provenance,
       };
       if (receipt.decision === "proposed" || receipt.decision === "applied") {
         if (this.appendOutcome(this.outcomeFor(finding, receipt.decision, source, {
@@ -515,7 +732,10 @@ export class MemoryStore {
       if (agent.patchReceiptPath && existsSync(agent.patchReceiptPath)) {
         try {
           const patch = JSON.parse(readFileSync(agent.patchReceiptPath, "utf-8")) as PatchReceipt;
-          added += this.recordPatchReceipt(patch, "swarm");
+          added += this.recordPatchReceipt(patch, "swarm", {
+            modelTier:
+              agent.tier === "small" || agent.tier === "large" ? agent.tier : undefined,
+          });
         } catch {
           // A corrupt receipt file never crashes memory recording.
         }
@@ -614,6 +834,11 @@ export class MemoryStore {
     else this.suppressions.push(suppression);
     this.appendLine({ type: "suppression", suppression });
     this.writeIndex();
+    // Explicit human suppressions contribute an aggregate signal
+    // when opted in; auto-suppressions and reasons never cross.
+    if (this.crossProjectEnabled && suppression.active) {
+      this.contributeSuppressions([suppression]);
+    }
     this.refreshDigest();
   }
 
@@ -770,8 +995,33 @@ export class MemoryStore {
     };
   }
 
+  /**
+   * Local adjustment plus bounded cross-project transfer, clamped
+   * to the same rankingInfluence bound. With cross-project off
+   * this is exactly the Phase 4 local adjustment.
+   */
   rankingAdjustment(finding: Finding): number {
-    return rankingAdjustment(this.outcomes, finding, this.config);
+    const local = rankingAdjustment(this.outcomes, finding, this.config);
+    const global = this.globalStore();
+    if (!global) return local;
+    const localSignal = this.outcomes.filter(
+      (record) =>
+        record.rule === finding.rule &&
+        (record.kind === "verified-resolved" ||
+          record.kind === "reappeared" ||
+          record.kind === "applied" ||
+          record.kind === "rejected"),
+    ).length;
+    const transferred = globalRankingAdjustment(
+      global.records,
+      finding,
+      this.config,
+      this.projectKey(),
+      localSignal,
+      this.now(),
+    );
+    const bound = this.config.rankingInfluence;
+    return Math.max(-bound, Math.min(bound, local + transferred));
   }
 
   adjustmentFn(): (finding: Finding) => number {
@@ -780,7 +1030,58 @@ export class MemoryStore {
 
   digest(category: Category, findings: Finding[], budgetChars = 1200): string {
     if (!this.config.enabled) return "";
-    return historyDigest(this.outcomes, category, findings, budgetChars);
+    const local = historyDigest(this.outcomes, category, findings, budgetChars);
+    const global = this.globalStore();
+    if (!global) return local;
+    const line = globalHistoryLine(global.records, category, findings, this.projectKey());
+    if (!line) return local;
+    const combined = local ? `${local}\n${line}` : line;
+    return combined.length <= budgetChars
+      ? combined
+      : `${combined.slice(0, budgetChars - 3)}...`;
+  }
+
+  /**
+   * Advisory suppression suggestions from other projects for these
+   * findings. Excludes rules already suppressed locally and rules
+   * whose suggestion was dismissed and has not expired. Never
+   * affects the gate, score, or routing.
+   */
+  suggestions(findings: Finding[]): SuppressionSuggestion[] {
+    const global = this.globalStore();
+    if (!global) return [];
+    const now = this.now().toISOString();
+    const dismissed = new Set(
+      this.dismissals.filter((d) => d.expiresAt > now).map((d) => d.rule),
+    );
+    const suppressedRules = new Set(
+      this.activeSuppressions()
+        .filter((s) => s.targetType === "rule")
+        .map((s) => s.target),
+    );
+    return suppressionSuggestions(
+      global.records,
+      findings,
+      this.config,
+      this.projectKey(),
+    ).filter((s) => !dismissed.has(s.rule) && !suppressedRules.has(s.rule));
+  }
+
+  /** Dismiss a suggestion locally for the configured period. */
+  dismissSuggestion(rule: string): SuggestionDismissal {
+    const now = this.now();
+    const dismissal: SuggestionDismissal = {
+      rule,
+      dismissedAt: now.toISOString(),
+      expiresAt: new Date(
+        now.getTime() + this.config.suggestionDismissDays * 86_400_000,
+      ).toISOString(),
+    };
+    this.dismissals.push(dismissal);
+    this.appendLine({ type: "suggestion-dismissal", dismissal });
+    this.writeIndex();
+    this.refreshDigest();
+    return dismissal;
   }
 
   status(): {
@@ -791,6 +1092,7 @@ export class MemoryStore {
     suppressionFileErrors: SuppressionFileError[];
     index: MemoryIndex;
     suppressions: Suppression[];
+    crossProject: ReturnType<MemoryStore["crossProjectStatus"]>;
   } {
     return {
       enabled: this.config.enabled,
@@ -800,6 +1102,7 @@ export class MemoryStore {
       suppressionFileErrors: this.suppressionFileErrors,
       index: this.index(),
       suppressions: this.activeSuppressions(),
+      crossProject: this.crossProjectStatus(),
     };
   }
 
@@ -810,6 +1113,7 @@ export class MemoryStore {
     outcomes: OutcomeRecord[];
     suppressions: Suppression[];
     ingestedReceipts: string[];
+    dismissals: SuggestionDismissal[];
     corruptLines: number;
   } {
     return {
@@ -819,6 +1123,7 @@ export class MemoryStore {
       outcomes: this.outcomes,
       suppressions: this.suppressions,
       ingestedReceipts: [...this.ingested].sort(),
+      dismissals: this.dismissals,
       corruptLines: this.corruptLines,
     };
   }
@@ -828,6 +1133,7 @@ export class MemoryStore {
     outcomes?: OutcomeRecord[];
     suppressions?: Suppression[];
     ingestedReceipts?: string[];
+    dismissals?: SuggestionDismissal[];
   }): { outcomes: number; suppressions: number } {
     let outcomes = 0;
     let suppressions = 0;
@@ -845,6 +1151,14 @@ export class MemoryStore {
         this.ingested.add(receiptId);
         this.appendLine({ type: "ingested", receiptId, ts: this.now().toISOString() });
       }
+    }
+    for (const dismissal of data.dismissals ?? []) {
+      if (!dismissal?.rule) continue;
+      if (this.dismissals.some(
+        (d) => d.rule === dismissal.rule && d.dismissedAt === dismissal.dismissedAt,
+      )) continue;
+      this.dismissals.push(dismissal);
+      this.appendLine({ type: "suggestion-dismissal", dismissal });
     }
     this.writeIndex();
     return { outcomes, suppressions };
@@ -869,6 +1183,9 @@ export class MemoryStore {
       ...[...this.ingested].sort().map(
         (receiptId): StoreLine => ({ type: "ingested", receiptId, ts: this.now().toISOString() }),
       ),
+      ...this.dismissals.map(
+        (dismissal): StoreLine => ({ type: "suggestion-dismissal", dismissal }),
+      ),
     ];
     mkdirSync(this.dir, { recursive: true });
     const tmp = `${this.outcomesPath}.tmp-${process.pid}`;
@@ -892,6 +1209,7 @@ export class MemoryStore {
     rmSync(dir, { recursive: true, force: true });
     this.outcomes = [];
     this.suppressions = [];
+    this.dismissals = [];
     this.ingested = new Set();
     this.corruptLines = 0;
   }

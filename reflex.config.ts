@@ -69,5 +69,21 @@ export default defineConfig({
     rankingInfluence: 2,
     retentionMaxRecords: 5000,
     suppressionReviewDays: 90,
+    // Cross-project learning is opt-in per project and off by
+    // default. When on, this project contributes aggregate-only
+    // records (rule, category, severity, outcome kind, day, salted
+    // project key) to the global store and reads bounded transfer
+    // plus advisory suppression suggestions. No paths, repo names,
+    // code, evidence, reasons, or authors ever cross.
+    crossProject: false,
+    globalPath: "~/.reflex/memory",
+    // Transfer cap, also at most half of rankingInfluence.
+    globalInfluence: 1,
+    // Decay: full weight to 180 days, half to 360, zero after.
+    globalDecayDays: 180,
+    // Other projects declining/suppressing a rule before a
+    // suggestion is shown. Suggestions never suppress.
+    suggestionThreshold: 3,
+    suggestionDismissDays: 90,
   },
 });

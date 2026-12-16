@@ -64,9 +64,26 @@ export interface Prescription {
   findings: Finding[];
 }
 
-/** Build a prescription from severity-ordered findings. Null when there is nothing to prescribe. */
-export function prescribeFromFindings(input: Finding[], blastRadius = 5): Prescription | null {
-  const findings = sortFindings(input).filter((f) => f.severity !== "info");
+/**
+ * Build a prescription from severity-ordered findings. Null when
+ * there is nothing to prescribe. An optional bounded history
+ * adjustment (local memory plus opt-in cross-project transfer)
+ * reorders peers within a severity; severity still dominates.
+ */
+export function prescribeFromFindings(
+  input: Finding[],
+  blastRadius = 5,
+  adjustmentFor?: (finding: Finding) => number,
+): Prescription | null {
+  const sorted = sortFindings(input).filter((f) => f.severity !== "info");
+  const severityRank = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+  const findings = adjustmentFor
+    ? [...sorted].sort((a, b) => {
+        const bySeverity = severityRank[a.severity] - severityRank[b.severity];
+        if (bySeverity !== 0) return bySeverity;
+        return adjustmentFor(b) - adjustmentFor(a);
+      })
+    : sorted;
   if (findings.length === 0) return null;
   const top = findings[0];
   const playbookId = playbookFor(top);
@@ -124,6 +141,9 @@ Options:
   --output <file>      Output prescription JSON to file
   --json               Output as JSON (to stdout)
   --list-playbooks     List all available playbooks
+  --no-memory          Ignore outcome memory (with --project)
+  --cross-project      Opt into cross-project learning for this run
+  --no-cross-project   Force cross-project learning off
   -h, --help           Show this help
 
 Exit codes: 0 ok (including no findings), 2 usage error.
@@ -153,6 +173,9 @@ function main(): void {
         output: { type: "string" },
         json: { type: "boolean", default: false },
         "list-playbooks": { type: "boolean", default: false },
+        "no-memory": { type: "boolean", default: false },
+        "cross-project": { type: "boolean", default: false },
+        "no-cross-project": { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
       strict: true,
@@ -174,6 +197,7 @@ function main(): void {
   }
 
   let findings: Finding[];
+  let adjustmentFor: ((finding: Finding) => number) | undefined;
   if (values.project) {
     const projectPath = resolve(values.project as string);
     if (!existsSync(projectPath)) {
@@ -182,6 +206,19 @@ function main(): void {
       return;
     }
     findings = senseProject(projectPath).findings;
+    if (!values["no-memory"]) {
+      const memory = MemoryStore.open(projectPath, {
+        config: values["cross-project"]
+          ? { crossProject: true }
+          : values["no-cross-project"]
+            ? { crossProject: false }
+            : undefined,
+      });
+      if (memory.enabled) {
+        findings = memory.partition(findings).active;
+        adjustmentFor = memory.adjustmentFn();
+      }
+    }
   } else if (values.scorecard) {
     const scorecardPath = values.scorecard as string;
     if (!existsSync(scorecardPath)) {
@@ -213,7 +250,7 @@ function main(): void {
     return;
   }
 
-  const prescription = prescribeFromFindings(findings);
+  const prescription = prescribeFromFindings(findings, 5, adjustmentFor);
   if (!prescription) {
     if (values.json) {
       console.log(JSON.stringify({ prescription: null, findings: 0, message: "No actionable findings" }, null, 2));

@@ -1,6 +1,6 @@
 ---
 name: reflex-memory
-description: Phase 4 outcome memory and learning. Hybrid store: append-only JSONL outcome log in .reflex/memory/ with a generated MEMORY.md digest, plus human-authored suppressions.md at the project root. Accountable suppression, bounded ranking influence, specialist history digests. Local, redacted, deletable.
+description: Phase 4 outcome memory and Phase 5 opt-in cross-project learning. Hybrid store: append-only JSONL outcome log in .reflex/memory/ with a generated MEMORY.md digest, plus human-authored suppressions.md at the project root. Accountable suppression, bounded ranking influence, specialist history digests. Opted-in projects share aggregate-only records through a local global store with bounded transfer and advisory suppression suggestions. Local, redacted, deletable.
 ---
 
 # Reflex Memory
@@ -54,6 +54,13 @@ reflex memory ingest                  # backfill from existing receipts
 reflex memory export --out memory.json
 reflex memory import memory.json
 reflex memory forget --yes
+reflex memory contribute               # backfill aggregates (opt-in)
+reflex memory suggestions              # advisory, never applied
+reflex memory suggestions dismiss <rule>
+reflex memory global status
+reflex memory global export --out global.json
+reflex memory global forget-project    # remove this project's aggregates
+reflex memory global forget --yes      # delete global store and salt
 ```
 
 Legacy flags `--status`, `--search`, `--insights`, `--export`,
@@ -98,17 +105,70 @@ still dominates. The exact formula is in the README Phase 4
 section. Specialist prompts carry a redacted history digest for
 their category, inside the existing context budget.
 
+## Cross-project learning (Phase 5, opt-in)
+
+Off by default per project. Opt in with `memory.crossProject`,
+`REFLEX_MEMORY_CROSS_PROJECT=1`, or `--cross-project` on check,
+swarm, prescribe, or memory (`--no-cross-project` forces off).
+When off, the global store is neither read nor written and
+behavior is exactly Phase 4. `reflex memory status` shows whether
+this project contributes and reads.
+
+- Global store (default `~/.reflex/memory/`): `aggregates.jsonl`,
+  generated `MEMORY.md` digest with per-rule precision, and a
+  `salt` file (mode 0600 where supported, never exported).
+- Aggregates are built field by field through a schema allowlist,
+  enforced on construction and load. What crosses: rule, category,
+  severity band, outcome kind, reason class, codemod vs LLM,
+  model tier, blast-radius buckets, day, salted project key.
+  Never: paths, repo names, remote URLs, code, evidence, secrets,
+  finding ids, suppression reasons, authors, model names.
+- Project key: SHA-256 of salt plus normalized origin remote URL
+  (credentials stripped, forms unified) or canonical path. Clones
+  of one repo share a key; the salt defeats dictionary reversal.
+- Contribution: new outcomes and explicit/file rule suppressions
+  append aggregates idempotently; `reflex memory contribute`
+  backfills history once. Failure warns, never fails a run.
+  Auto-suppressions contribute no suppression signal.
+- Transfer: swarm/prescribe ranking adds a global adjustment
+  capped at half the local cap, decayed (full to
+  `globalDecayDays`, half to twice, zero after), shrunk toward
+  zero when projects conflict, and scaled by
+  `1 / (1 + localSignal)` so local evidence dominates. Own
+  contributions never transfer back. Specialist prompts may carry
+  one bounded cross-project precision line.
+- Suggestions: a rule declined or explicitly suppressed in at
+  least `suggestionThreshold` (default 3) other projects, not
+  suppressed locally, never a critical security rule, is shown
+  with the exact local suppress command in check/swarm output,
+  the digest, and `reflex memory suggestions`. Advisory only:
+  never suppresses, never affects gate, score, or routing.
+  `suggestions dismiss <rule>` silences it locally for
+  `suggestionDismissDays` (default 90).
+- `global forget-project` removes this project's aggregates;
+  `global forget --yes` deletes the store and salt. Opting out
+  stops future contribution and reading; past aggregates remain
+  until forgotten. No sync between machines, no network.
+
 ## Config
 
 `memory` in `reflex.config.ts`: `enabled`, `storePath`,
 `suppressionsPath`, `autoSuppressThreshold`, `rankingInfluence`,
-`retentionMaxRecords`, `suppressionReviewDays`. Environment
-overrides: `REFLEX_MEMORY_ENABLED`, `REFLEX_MEMORY_PATH`,
+`retentionMaxRecords`, `suppressionReviewDays`, `crossProject`
+(default false), `globalPath`, `globalInfluence`,
+`globalDecayDays`, `suggestionThreshold`,
+`suggestionDismissDays`. Environment overrides:
+`REFLEX_MEMORY_ENABLED`, `REFLEX_MEMORY_PATH`,
 `REFLEX_MEMORY_SUPPRESSIONS_PATH`,
 `REFLEX_MEMORY_AUTO_SUPPRESS_THRESHOLD`,
 `REFLEX_MEMORY_RANKING_INFLUENCE`,
 `REFLEX_MEMORY_RETENTION_MAX_RECORDS`,
-`REFLEX_MEMORY_SUPPRESSION_REVIEW_DAYS`. No secrets in config.
+`REFLEX_MEMORY_SUPPRESSION_REVIEW_DAYS`,
+`REFLEX_MEMORY_CROSS_PROJECT`, `REFLEX_MEMORY_GLOBAL_PATH`,
+`REFLEX_MEMORY_GLOBAL_INFLUENCE`,
+`REFLEX_MEMORY_GLOBAL_DECAY_DAYS`,
+`REFLEX_MEMORY_SUGGESTION_THRESHOLD`,
+`REFLEX_MEMORY_SUGGESTION_DISMISS_DAYS`. No secrets in config.
 
-Not true: no cross-project learning, no CVE database. Each
-project's store is independent and local only.
+Not true: no sync between machines, no CVE database. The global
+store is one machine's local file.

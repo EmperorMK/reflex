@@ -19,7 +19,10 @@ import {
 } from "./findings.ts";
 import type { SensingResult } from "./sensing/types.ts";
 import { MemoryStore, type SuppressedFinding } from "./memory/store.ts";
-import type { MemoryConfigOverrides } from "./memory/types.ts";
+import type {
+  MemoryConfigOverrides,
+  SuppressionSuggestion,
+} from "./memory/types.ts";
 
 export * from "./memory/types.ts";
 export * from "./memory/learning.ts";
@@ -41,6 +44,22 @@ export {
   type PartitionResult,
   type SuppressedFinding,
 } from "./memory/store.ts";
+export {
+  aggregateFromOutcome,
+  aggregateFromSuppression,
+  decayWeight,
+  expandGlobalPath,
+  globalHistoryLine,
+  globalRankingAdjustment,
+  globalRuleStats,
+  GlobalMemoryStore,
+  normalizeRemoteUrl,
+  projectIdentity,
+  sanitizeGlobalRecord,
+  suppressionSuggestions,
+  type GlobalRecord,
+  type GlobalRuleStats,
+} from "./memory/global.ts";
 
 export interface MemoryReport {
   enabled: boolean;
@@ -55,6 +74,17 @@ export interface MemoryReport {
   /** True when outcome history exists for the current findings. */
   historyInformed: boolean;
   recorded: { seen: number; reappeared: number; resolved: number };
+  /** Cross-project learning state (Phase 5, opt-in). */
+  crossProject: {
+    enabled: boolean;
+    globalCorruptLines: number;
+    contributionWarning?: string;
+  };
+  /**
+   * Advisory suppression suggestions from other projects. They
+   * never suppress and never affect the gate or score.
+   */
+  suggestions: SuppressionSuggestion[];
 }
 
 export interface MemoryAwareResult extends SensingResult {
@@ -101,6 +131,11 @@ export function applyMemoryToResult(
       : [],
     historyInformed: false,
     recorded: { seen: 0, reappeared: 0, resolved: 0 },
+    crossProject: {
+      enabled: store.crossProjectEnabled,
+      globalCorruptLines: store.crossProjectStatus().globalCorruptLines,
+    },
+    suggestions: [],
   };
   if (!store.enabled) {
     return { ...result, suppressed: [], memory: empty };
@@ -179,6 +214,14 @@ export function applyMemoryToResult(
       ...(store.digestWarning ? { digestWarning: store.digestWarning } : {}),
       historyInformed: store.outcomes.some((record) => rules.has(record.rule)),
       recorded,
+      crossProject: {
+        enabled: store.crossProjectEnabled,
+        globalCorruptLines: store.crossProjectStatus().globalCorruptLines,
+        ...(store.contributionWarning
+          ? { contributionWarning: store.contributionWarning }
+          : {}),
+      },
+      suggestions: store.suggestions(active),
     },
   };
 }

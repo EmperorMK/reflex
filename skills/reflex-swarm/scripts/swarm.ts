@@ -60,6 +60,9 @@ Options:
   --artifact-dir <dir>       Receipt directory (default <project>/.reflex)
   --no-memory                Disable outcome memory (Phase 3 behavior)
   --no-suppress              Route suppressed findings too
+  --cross-project            Opt into cross-project learning for this
+                             run (off by default; aggregate-only)
+  --no-cross-project         Force cross-project learning off
   -h, --help                 Show this help
 
 Exit codes: 0 run completed with every executed agent verified (or
@@ -99,6 +102,8 @@ export interface SwarmCliValues {
   "artifact-dir"?: string;
   "no-memory"?: boolean;
   "no-suppress"?: boolean;
+  "cross-project"?: boolean;
+  "no-cross-project"?: boolean;
   help?: boolean;
   [key: string]: unknown;
 }
@@ -177,6 +182,12 @@ export async function runSwarmCli(values: SwarmCliValues): Promise<number> {
     artifactDir: values["artifact-dir"] ? resolve(values["artifact-dir"]) : undefined,
     noMemory: values["no-memory"] === true,
     noSuppress: values["no-suppress"] === true,
+    memoryConfig:
+      values["cross-project"] === true
+        ? { crossProject: true }
+        : values["no-cross-project"] === true
+          ? { crossProject: false }
+          : undefined,
     defaultModel: provider.model,
     providerLabel: provider.provider,
     llmForRole: codemodsOnly
@@ -243,6 +254,13 @@ export async function runSwarmCli(values: SwarmCliValues): Promise<number> {
             : ""),
       );
     }
+    for (const suggestion of receipt.memory.crossProject.suggestions) {
+      console.log(
+        `  Suggestion (advisory, not applied): ${suggestion.rule} was declined or ` +
+          `explicitly suppressed in ${suggestion.projects} other project(s). ` +
+          `To suppress here: ${suggestion.command}`,
+      );
+    }
     console.log(`  Receipt: ${receipt.receiptPath}`);
     console.log(`  Summary: ${receipt.summaryPath}`);
     console.log("");
@@ -278,6 +296,8 @@ async function main(): Promise<void> {
         "artifact-dir": { type: "string" },
         "no-memory": { type: "boolean", default: false },
         "no-suppress": { type: "boolean", default: false },
+        "cross-project": { type: "boolean", default: false },
+        "no-cross-project": { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
       strict: true,

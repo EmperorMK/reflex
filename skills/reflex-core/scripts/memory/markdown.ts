@@ -14,7 +14,13 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { dirname } from "node:path";
 import { redactSecretsInText } from "../findings.ts";
 import { ruleRankingAdjustment, statsFor, vetoDeclineCount } from "./learning.ts";
-import type { MemoryConfig, OutcomeRecord, Suppression } from "./types.ts";
+import type {
+  MemoryConfig,
+  OutcomeRecord,
+  Suppression,
+  SuppressionSuggestion,
+} from "./types.ts";
+import type { GlobalRuleStats } from "./global.ts";
 
 export interface SuppressionFileError {
   /** 1-based line number in suppressions.md. */
@@ -333,6 +339,18 @@ export interface DigestInput {
   config: MemoryConfig;
   generatedAt: string;
   suppressionsFileErrors?: SuppressionFileError[];
+  /** Present only when this project opted into cross-project learning. */
+  crossProject?: {
+    globalPath: string;
+    projectKey: string | null;
+    globalRecords: number;
+    globalProjects: number;
+    globalCorruptLines: number;
+    contributionWarning: string | null;
+    /** Per-rule stats from other projects only. */
+    rules: GlobalRuleStats[];
+    suggestions: SuppressionSuggestion[];
+  };
 }
 
 function cell(value: string): string {
@@ -468,6 +486,58 @@ export function renderMemoryDigest(input: DigestInput): string {
       );
     }
     lines.push("");
+  }
+
+  if (input.crossProject) {
+    const cross = input.crossProject;
+    lines.push("## Cross-project learning (opt-in)", "");
+    lines.push(
+      "This project contributes aggregate-only records to the global store",
+      `at \`${cross.globalPath}\` and reads bounded ranking transfer and`,
+      "suppression suggestions from other projects. Aggregates carry rule,",
+      "category, severity band, outcome kind, and day, keyed by a salted",
+      "project hash; no paths, repo names, code, evidence, reasons, or",
+      "authors ever cross. Suggestions are advisory: they never suppress",
+      "and never affect the gate or score.",
+      "",
+      `- Global aggregate records: ${cross.globalRecords} from ${cross.globalProjects} project(s)`,
+      `- This project's key: ${cross.projectKey ?? "not contributed yet"}`,
+    );
+    if (cross.globalCorruptLines > 0) {
+      lines.push(`- Corrupt global lines skipped: ${cross.globalCorruptLines}`);
+    }
+    if (cross.contributionWarning) {
+      lines.push(`- Warning: ${cell(cross.contributionWarning)}`);
+    }
+    lines.push("");
+    if (cross.suggestions.length > 0) {
+      lines.push("### Suppression suggestions from other projects", "");
+      for (const suggestion of cross.suggestions) {
+        lines.push(
+          `- \`${suggestion.rule}\` was declined or explicitly suppressed in ` +
+            `${suggestion.projects} other project(s). To suppress it here: ` +
+            `\`${suggestion.command}\`. To dismiss: ` +
+            `\`reflex memory suggestions dismiss ${suggestion.rule}\`.`,
+        );
+      }
+      lines.push("");
+    }
+    if (cross.rules.length > 0) {
+      lines.push(
+        "### Other projects, per rule",
+        "",
+        "| Rule | Projects | Resolved | Vetoed/declined | Precision |",
+        "|---|---|---|---|---|",
+      );
+      for (const stats of cross.rules) {
+        lines.push(
+          `| ${cell(stats.rule)} | ${stats.projects} | ${stats.verifiedResolved} | ` +
+            `${stats.vetoOrDeclined} | ` +
+            `${stats.precision === null ? "n/a" : stats.precision.toFixed(2)} |`,
+        );
+      }
+      lines.push("");
+    }
   }
 
   lines.push("## Recent outcomes", "");
