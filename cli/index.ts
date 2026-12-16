@@ -27,6 +27,7 @@ const COMMANDS: Record<string, string> = {
   prescribe: `${SKILLS_DIR}/reflex-prescribe/scripts/prescribe.ts`,
   evolve: `${SKILLS_DIR}/reflex-evolve/scripts/evolve.ts`,
   patch: `${SKILLS_DIR}/reflex-evolve/scripts/patch.ts`,
+  swarm: `${SKILLS_DIR}/reflex-swarm/scripts/swarm.ts`,
   interview: `${SKILLS_DIR}/reflex-interview/scripts/interview.ts`,
   eval: `${SKILLS_DIR}/reflex-eval/scripts/evaluate.ts`,
   unstuck: `${SKILLS_DIR}/reflex-unstuck/scripts/unstuck.ts`,
@@ -67,6 +68,7 @@ Commands:
   prescribe      Generate improvement prescription
   evolve         Prescription through the verified patch loop
   patch          Verified patch loop (propose-only by default)
+  swarm          Specialist agents under one governor (propose-only by default)
   security       Security findings (exit 1 on critical/high)
   plan           Generate improvement plan
   interview      Socratic requirements interview
@@ -101,6 +103,7 @@ Environment:
   REFLEX_LLM_PROVIDER    LLM provider: ollama (default, local), openai, anthropic
   REFLEX_LLM_API_KEY     API key for external providers
   REFLEX_LLM_MODEL       Model name override
+  REFLEX_SWARM_MODEL_SMALL / _LARGE  Specialist tier models
   REFLEX_SEEDS_DIR       Prescription output directory
 
 Examples:
@@ -113,6 +116,8 @@ Examples:
   reflex wizard
 
 Exit codes for check/security: 0 ok, 1 critical/high findings, 2 usage error.
+Exit codes for patch/swarm: 0 verified/proposed/applied, 1 rejected/vetoed/
+conflict or LLM unavailable, 2 usage error.
 
 Run 'reflex <command> --help' for command-specific options.
 `;
@@ -161,7 +166,7 @@ async function main() {
   // Handle bare arguments for check/introspect commands
   // If it's a GitHub URL or path without --project flag, add the flag
   let scriptArgs = args.slice(1);
-  if ((command === "check" || command === "introspect" || command === "security") && scriptArgs.length > 0 && !scriptArgs[0].startsWith("-")) {
+  if ((command === "check" || command === "introspect" || command === "security" || command === "swarm") && scriptArgs.length > 0 && !scriptArgs[0].startsWith("-")) {
     scriptArgs = ["--project", scriptArgs[0], ...scriptArgs.slice(1)];
   }
   // check is the gate surface: critical/high findings exit non-zero.

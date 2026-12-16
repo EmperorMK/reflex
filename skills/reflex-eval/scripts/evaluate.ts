@@ -4,7 +4,7 @@
  * 
  * Stage 1: Mechanical (lint, tests, types)
  * Stage 2: Semantic (AC compliance, goal alignment)
- * Stage 3: Consensus (multi-perspective review)
+ * Stage 3: Consensus (points at the Phase 3 swarm reviewer)
  */
 
 import { parseArgs } from "node:util";
@@ -41,7 +41,7 @@ Options:
 Stages:
   1. Mechanical - Compile, lint, test, coverage
   2. Semantic - AC compliance, goal alignment, drift score
-  3. Consensus - Multi-perspective deliberation
+  3. Consensus - Swarm reviewer (run reflex swarm; not a standalone gate)
 
 Each stage is a gate - must pass before next stage.
 `);
@@ -125,8 +125,11 @@ function runStage3(_projectPath: string): StageResult {
     passed: false,
     score: 0,
     details: [
-      "Consensus review is not implemented in Phase 0.",
-      "No simulated reviewers, no invented approval. Swarm review is a later phase.",
+      "Consensus review lives in the Phase 3 swarm reviewer, not here.",
+      "Run reflex swarm: deterministic reviewer checks on every verified",
+      "proposal, optional fail-closed LLM review (--review-llm), veto",
+      "with recorded reasons. No simulated reviewers, no invented scores.",
+      "This stage stays unimplemented as a standalone gate.",
     ],
   };
 }

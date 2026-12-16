@@ -1,0 +1,70 @@
+---
+name: reflex-swarm
+description: Phase 3 swarm orchestration. Specialist agents per finding category (security, correctness, dependencies, reliability, tests, maintainability) under one governor policy, executing only through the Phase 2 verified patch loop, with deterministic reviewer checks and a swarm receipt in .reflex/. Propose-only by default. Local Ollama by default.
+---
+
+# Reflex Swarm
+
+Routes Phase 1 findings to specialist agents and runs each one
+through the verified patch loop. `reflex patch` is one loop for one
+finding set; `reflex swarm` is the routed, budgeted, reviewed set of
+loops.
+
+## Usage
+
+```bash
+# Propose verified patches per specialist (default, tree untouched)
+reflex swarm ./my-app
+
+# One category, capped agents and LLM budget
+reflex swarm ./my-app --category security --max-agents 2 --budget 4
+
+# Mechanical codemods only, no model needed
+reflex swarm ./my-app --codemods-only
+
+# Apply verified proposals (critical/high also need the second flag)
+reflex swarm ./my-app --apply
+reflex swarm ./my-app --apply --allow-critical-apply
+```
+
+## How it works
+
+1. **Findings bus**: findings are deduped (exact ids and overlapping
+   same file/line/rule-family), ranked by severity, confidence, and
+   blast radius (findings sharing a file), and routed to the
+   specialist for their category. Same input, same plan.
+2. **Specialists**: security and correctness use the large model
+   tier, the rest the small tier (`REFLEX_SWARM_MODEL_SMALL` /
+   `REFLEX_SWARM_MODEL_LARGE`, or `swarm.models` in
+   `reflex.config.ts`). Each specialist gets a focused prompt
+   template and a bounded, secret-redacted excerpt budget, never a
+   whole-repo dump. Codemod-eligible findings (fallback secrets,
+   empty catch blocks) skip the LLM entirely.
+3. **Governor**: one policy caps agents run, concurrency (default
+   2), total LLM calls, total attempts, wall time, whole-run files
+   and changed lines, and the severity floor. Decisions are logged
+   in the receipt with reasons. Same-file agents always serialize;
+   `--apply` serializes everything.
+4. **Execution**: only through the Phase 2 loop (isolated worktree,
+   diff-only, reproduce/verify, receipts, approval tiers). No
+   direct writes to the user tree. Overlapping verified proposals
+   are marked conflict, never merged blindly.
+5. **Reviewer**: deterministic checks on every verified proposal
+   (diff touches only targeted files, targeted findings resolved,
+   no new critical/high, verification held, blast radius, no
+   dangerous additions), plus optional fail-closed LLM review
+   (`--review-llm`). A veto rejects with recorded reasons. No
+   consensus scores.
+6. **Receipt**: one `.reflex/swarm-<id>.json` plus markdown summary:
+   routing plan, governor log, per-agent outcomes with model or
+   codemod source, totals, secret-redacted. Per-agent patch
+   receipts land alongside it.
+
+Exit codes: 0 completed with every executed agent verified (or
+nothing to do, or policy skips only), 1 an agent was rejected,
+vetoed, in conflict, or skipped because its LLM was unavailable or
+failed, 2 usage error.
+
+Not yet true: no outcome learning or memory (Phase 4). LLM
+specialists need a reachable model (local Ollama by default); the
+codemod path works with no model at all.

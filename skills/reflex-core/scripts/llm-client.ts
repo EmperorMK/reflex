@@ -65,23 +65,32 @@ export function isConfigured(): boolean {
  * This is the key function that makes Reflex autonomous
  */
 export async function callLLMWithContext(
-  task: string, 
+  task: string,
   projectPath?: string,
-  options?: { 
+  options?: {
     includeMemory?: boolean;
     includeState?: boolean;
     includeGovernor?: boolean;
     customContext?: string;
+    /** Per-call model override (swarm specialist tiers). */
+    model?: string;
+    /**
+     * Send the task exactly as given, with no memory/context
+     * injection. Swarm specialists use this so their bounded,
+     * secret-redacted prompt is the whole prompt.
+     */
+    raw?: boolean;
   }
 ): Promise<string> {
-  const config = getConfig();
-  
+  const baseConfig = getConfig();
+  const config = options?.model ? { ...baseConfig, model: options.model } : baseConfig;
+
   if (!isConfigured()) {
     throw new Error(`LLM not configured. Use local Ollama (default) or set REFLEX_LLM_PROVIDER and REFLEX_LLM_API_KEY.`);
   }
-  
-  // Build context-aware prompt
-  const prompt = buildPrompt(task, projectPath);
+
+  // Build context-aware prompt (unless raw: bounded specialist prompt)
+  const prompt = options?.raw ? task : buildPrompt(task, projectPath);
   
   // Add custom context if provided
   const fullPrompt = options?.customContext 
@@ -146,6 +155,7 @@ export async function callLLMWithContext(
   // OpenAI-compatible API format
   const response = await fetch(`${config.endpoint}/chat/completions`, {
     method: "POST",
+    signal: AbortSignal.timeout(120_000),
     headers: {
       "authorization": `Bearer ${config.apiKey}`,
       "content-type": "application/json",
@@ -168,10 +178,19 @@ export async function callLLMWithContext(
 }
 
 /**
- * Simple LLM call without full context (for quick tasks)
+ * Simple LLM call without full context (for quick tasks).
+ * Options: model override per call, raw to skip context injection.
  */
-export async function callLLM(prompt: string): Promise<string> {
-  return callLLMWithContext(prompt, undefined, { includeMemory: false, includeState: false });
+export async function callLLM(
+  prompt: string,
+  options?: { model?: string; raw?: boolean },
+): Promise<string> {
+  return callLLMWithContext(prompt, undefined, {
+    includeMemory: false,
+    includeState: false,
+    model: options?.model,
+    raw: options?.raw,
+  });
 }
 
 /**

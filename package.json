@@ -28,6 +28,7 @@
     "loop": "bun run skills/reflex-loop/scripts/autofix.ts",
     "full-cycle": "bun run cli/full-cycle.ts",
     "check": "bun run cli/index.ts check",
+    "swarm": "bun run cli/index.ts swarm",
     "fix": "bun run cli/index.ts fix",
     "security": "bun run cli/index.ts security",
     "plan": "bun run cli/index.ts plan",

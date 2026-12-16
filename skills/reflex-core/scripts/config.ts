@@ -1,3 +1,5 @@
+import type { Category, Severity } from "./findings.ts";
+
 /**
  * Reflex configuration: one typed format.
  *
@@ -39,6 +41,26 @@ export interface ReflexConfig {
      */
     autoApplyMechanical: boolean;
   };
+  swarm: {
+    /** Specialist roles enabled, one per finding category. */
+    enabledRoles: Category[];
+    /** Ollama (or provider) model names per tier. No secrets here. */
+    models: { small?: string; large?: string };
+    /** Parallel specialist agents (same-file agents always serialize). */
+    concurrency: number;
+    /** Governor caps for one swarm run. */
+    maxAgents: number;
+    maxLlmCalls: number;
+    maxAttempts: number;
+    timeBudgetMs: number;
+    /** Whole-run blast radius across all agents. */
+    maxFiles: number;
+    maxChangedLines: number;
+    /** Findings below this severity are not routed to specialists. */
+    severityFloor: Severity;
+    /** Optional LLM review on top of deterministic reviewer checks. */
+    reviewLlm: boolean;
+  };
 }
 
 export const DEFAULT_CONFIG: ReflexConfig = {
@@ -51,6 +73,22 @@ export const DEFAULT_CONFIG: ReflexConfig = {
     timeBudgetMs: 600_000,
     autoApplyMechanical: false,
   },
+  swarm: {
+    enabledRoles: [
+      "security", "correctness", "dependencies",
+      "reliability", "tests", "maintainability",
+    ],
+    models: {},
+    concurrency: 2,
+    maxAgents: 6,
+    maxLlmCalls: 12,
+    maxAttempts: 12,
+    timeBudgetMs: 900_000,
+    maxFiles: 10,
+    maxChangedLines: 800,
+    severityFloor: "low",
+    reviewLlm: false,
+  },
 };
 
 export function defineConfig(config: Partial<ReflexConfig>): ReflexConfig {
@@ -59,6 +97,11 @@ export function defineConfig(config: Partial<ReflexConfig>): ReflexConfig {
     safety: { ...DEFAULT_CONFIG.safety, ...config.safety, requireExplicitApproval: true },
     webhook: { ...DEFAULT_CONFIG.webhook, ...config.webhook },
     patch: { ...DEFAULT_CONFIG.patch, ...config.patch },
+    swarm: {
+      ...DEFAULT_CONFIG.swarm,
+      ...config.swarm,
+      models: { ...DEFAULT_CONFIG.swarm.models, ...config.swarm?.models },
+    },
   };
 }
 
@@ -75,6 +118,18 @@ export function applyConfigDefaults(config: ReflexConfig): void {
   process.env.REFLEX_PATCH_MAX_CHANGED_LINES ??= String(config.patch.maxChangedLines);
   process.env.REFLEX_PATCH_TIME_BUDGET_MS ??= String(config.patch.timeBudgetMs);
   if (config.patch.autoApplyMechanical) process.env.REFLEX_PATCH_AUTO_APPLY_MECHANICAL ??= "1";
+  process.env.REFLEX_SWARM_ROLES ??= config.swarm.enabledRoles.join(",");
+  if (config.swarm.models.small) process.env.REFLEX_SWARM_MODEL_SMALL ??= config.swarm.models.small;
+  if (config.swarm.models.large) process.env.REFLEX_SWARM_MODEL_LARGE ??= config.swarm.models.large;
+  process.env.REFLEX_SWARM_CONCURRENCY ??= String(config.swarm.concurrency);
+  process.env.REFLEX_SWARM_MAX_AGENTS ??= String(config.swarm.maxAgents);
+  process.env.REFLEX_SWARM_MAX_LLM_CALLS ??= String(config.swarm.maxLlmCalls);
+  process.env.REFLEX_SWARM_MAX_ATTEMPTS ??= String(config.swarm.maxAttempts);
+  process.env.REFLEX_SWARM_TIME_BUDGET_MS ??= String(config.swarm.timeBudgetMs);
+  process.env.REFLEX_SWARM_MAX_FILES ??= String(config.swarm.maxFiles);
+  process.env.REFLEX_SWARM_MAX_CHANGED_LINES ??= String(config.swarm.maxChangedLines);
+  process.env.REFLEX_SWARM_SEVERITY_FLOOR ??= config.swarm.severityFloor;
+  if (config.swarm.reviewLlm) process.env.REFLEX_SWARM_REVIEW_LLM ??= "1";
   process.env.HOST ??= config.webhook.host;
   process.env.PORT ??= String(config.webhook.port);
 }

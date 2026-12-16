@@ -31,4 +31,26 @@ export default defineConfig({
     // without an explicit CLI flag.
     autoApplyMechanical: false,
   },
+  swarm: {
+    // Specialist agents, one per finding category. Security and
+    // correctness use the large tier, the rest the small tier; set
+    // model names here or via REFLEX_SWARM_MODEL_SMALL/LARGE.
+    // Unset tiers fall back to REFLEX_LLM_MODEL, then the provider
+    // default. Governor caps bound one whole swarm run.
+    enabledRoles: [
+      "security", "correctness", "dependencies",
+      "reliability", "tests", "maintainability",
+    ],
+    models: {},
+    concurrency: 2,
+    maxAgents: 6,
+    maxLlmCalls: 12,
+    maxAttempts: 12,
+    timeBudgetMs: 900_000,
+    maxFiles: 10,
+    maxChangedLines: 800,
+    severityFloor: "low",
+    // Deterministic reviewer checks always run; LLM review is opt-in.
+    reviewLlm: false,
+  },
 });

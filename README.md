@@ -6,7 +6,7 @@
 
 **Your code's reflex. Quality on automatic.**
 
-Reflex is a fully local coding agent swarm in progress: it will catch code errors and vulnerabilities and patch them automatically, on your machine, with local models by default. Phase 0 (foundations and safety gates), Phase 1 (real sensing), and Phase 2 (the verified patch loop) are in place: deterministic local detectors produce structured findings, patches are produced and verified in an isolated git worktree before they are proposed, proposals are the default, writing requires explicit approval, and no shell commands come from prescription or program files. Swarm orchestration and outcome learning are the next phases.
+Reflex is a fully local coding agent swarm in progress: it catches code errors and vulnerabilities and patches them, on your machine, with local models by default. Phase 0 (foundations and safety gates), Phase 1 (real sensing), Phase 2 (the verified patch loop), and Phase 3 (swarm orchestration) are in place: deterministic local detectors produce structured findings, specialist agents per finding category work them under one governor policy, every patch is produced and verified in an isolated git worktree before it is proposed, proposals are the default, writing requires explicit approval, and no shell commands come from prescription or program files. Outcome learning (Phase 4) is not implemented yet.
 
 Your code fixes itself on reflex.
 
@@ -250,6 +250,7 @@ reflex ask "your question"       # Natural language Q&A
 
 ```
 CHECK (findings) -> PRESCRIBE -> PATCH (isolated, verified) -> PROPOSE or APPLY -> (repeat)
+CHECK (findings) -> SWARM (route to specialists, governor, review) -> PROPOSE or APPLY
 ```
 
 1. **Check / Introspect** - Deterministic local detectors produce structured findings. No LLM is needed for sensing, target code is never executed, and anything not measured is listed with a reason instead of being invented.
@@ -336,7 +337,32 @@ reflex patch --prescription rx.json --project ./my-app --codemods-only
 reflex evolve --prescription rx.json --project ./my-app
 ```
 
-What is not true yet: there is no swarm of specialist agents and no outcome learning (Phases 3 and 4). One loop, one patch at a time, verified before it is offered.
+What is not true yet at this layer: one loop patches one finding set at a time. The swarm below routes many finding sets to specialists, but every agent still runs this same loop.
+
+### Swarm orchestration (Phase 3)
+
+`reflex swarm [path]` routes findings to specialist agents, one per category, under a single governor policy. Propose-only is the default, with the same approval tiers as `reflex patch`.
+
+**Specialists.** Security and correctness use the large model tier, dependencies, reliability, tests, and maintainability the small tier. Set tier models with `REFLEX_SWARM_MODEL_SMALL` / `REFLEX_SWARM_MODEL_LARGE` or `swarm.models` in `reflex.config.ts`; unset tiers fall back to `REFLEX_LLM_MODEL`, then the provider default (local Ollama). Each specialist gets a focused prompt template for its category and a bounded context budget of line-numbered excerpts around its findings, secret-redacted before any prompt is built. There are no whole-repo dumps. Codemod-eligible findings (hardcoded fallback secrets, empty catch blocks) skip the LLM entirely, so those categories work with no model running.
+
+**Findings bus.** Findings are deduped (exact ids, and overlapping same file/line/rule-family findings, best severity and confidence kept), ranked by severity, confidence, and blast radius (findings sharing a file), and routed to their category specialist. Routing and ranking are deterministic: same findings and config, same plan. Findings below the severity floor (default `low`), in disabled roles, or over per-agent caps are dropped with recorded reasons.
+
+**Governor.** One policy caps the whole run: agents run (default 6), parallel concurrency (default 2; agents sharing a target file always serialize, and `--apply` serializes everything), total LLM calls (default 12, `--budget`), total attempts (default 12), wall time (default 15 minutes), whole-run blast radius (default 10 files, 800 changed lines), and the severity floor. Calls, attempts, and changed lines are reserved at admission and unused reservation is released, so parallel agents cannot jointly overspend. Every governor decision is logged in the receipt with its reason. CLI flags (`--max-agents`, `--budget`, `--concurrency`, `--time-budget-ms`, `--max-files`, `--max-changed-lines`, `--severity-floor`, `--category`) override `swarm` config, which environment variables override in turn.
+
+**Execution and conflicts.** Agents execute only through the Phase 2 verified patch loop: isolated worktree, diff-only patches, reproduce first, verify after, per-agent receipts, approval tiers. The swarm never writes to your tree directly. Verified proposals whose changed lines overlap on the same file are marked conflict and never merged blindly; the lower-ranked one must be re-run after the other lands. In `--apply` mode, an agent whose target file was already modified by an earlier applied agent is skipped with a conflict reason. A proposal that resolves only some of its targeted finding groups is labelled partial in the receipt.
+
+**Reviewer.** Every verified proposal passes deterministic reviewer checks before the approval tiers: the diff touches only targeted files, targeted findings resolved, no new critical/high findings, verification held against baseline, blast radius within cap, and added lines introduce no new secret or dangerous-pattern sink. Optional LLM review (`--review-llm`, or `swarm.reviewLlm`) runs on top and is fail-closed: a veto, an unparseable reply, or a reviewer failure rejects the proposal with recorded reasons. There are no consensus scores; each check passes or fails with a detail line. `reflex eval` stage 3 points here instead of simulating reviewers.
+
+**Receipts and exit codes.** One run writes `.reflex/swarm-<id>.json` and a markdown summary: routing plan, dropped and duplicate findings, governor log, per-agent outcome with model tier and model name or codemod source, review verdict, totals, all secret-redacted. Per-agent patch receipts and diffs land alongside. Exit codes match check and patch: `0` when the run completed with every executed agent verified (or nothing to do, or policy skips only), `1` when an agent was rejected, vetoed, in conflict, or skipped because its LLM was unavailable or failed, `2` for usage errors.
+
+```bash
+reflex swarm ./my-app                              # propose per specialist
+reflex swarm ./my-app --category security --budget 4
+reflex swarm ./my-app --codemods-only              # no model needed
+reflex swarm ./my-app --apply                      # critical/high also need --allow-critical-apply
+```
+
+What is not true yet: there is no outcome learning or memory across runs (Phase 4); receipts are records, not training data. LLM specialists need a reachable model, local Ollama by default; when it is down, those agents degrade to skipped-with-reason and write nothing, while codemod categories still propose. The tests specialist cannot create new test files, because Phase 2 patches reject file creation; it unskips or fills in existing test files, and missing-test findings stay partial until a test file exists.
 
 ### Safety Rules (Phase 0, still in force)
 
@@ -382,6 +408,10 @@ export REFLEX_LLM_MODEL=claude-opus-4-6
 export REFLEX_LLM_PROVIDER=ollama
 export REFLEX_LLM_MODEL=qwen2.5:3b
 
+# Swarm specialist tiers (optional; fall back to REFLEX_LLM_MODEL)
+export REFLEX_SWARM_MODEL_SMALL=qwen2.5:3b
+export REFLEX_SWARM_MODEL_LARGE=qwen2.5:14b
+
 # Custom OpenAI-compatible endpoint
 export REFLEX_LLM_PROVIDER=openai
 export REFLEX_LLM_ENDPOINT=https://my-api.com/v1
@@ -408,6 +438,7 @@ reflex risk --pr 42               # Calculate PR risk
 reflex fix [path]                 # Report issues (report-only)
 reflex prescribe [options]        # Generate fix plan
 reflex evolve [options]           # Execute fixes
+reflex swarm [path]               # Specialist agents under one governor
 reflex full-cycle [options]       # Complete self-healing loop
 
 # === PLANNING ===
